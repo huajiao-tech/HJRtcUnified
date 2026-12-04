@@ -1,0 +1,6 @@
+{
+  "name": "librawdataprocessing.so",
+  "types": "./index.d.ts",
+  "version": "1.0.0",
+  "description": "Native Agora video input and audio processing bridge for HJRtcUnified."
+}

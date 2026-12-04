@@ -1,0 +1,46 @@
+#**********************************************************************************#
+set(ENABLE_YYJSON ON)
+if(ENABLE_YYJSON)
+    add_definitions(-DMTM_HAVE_YYJSON)
+endif()
+set(ENABLE_SIMDJSON OFF)
+if(ENABLE_SIMDJSON)
+    add_definitions(-DMTM_HAVE_SIMDJSON)
+endif()
+
+# if(WINDOWS)
+#     set(ENABLE_SDL ON)
+# else()
+#     set(ENABLE_SDL OFF)
+# endif()
+# if(ENABLE_SDL)
+#     set(ENABLE_SDL3 OFF)
+#     if(ENABLE_SDL3)
+#         add_definitions(-DMTM_HAVE_SDL3)
+#     endif()
+# endif()
+
+if(WINDOWS)
+    set(ENABLE_VULKAN OFF)
+else()
+    set(ENABLE_VULKAN OFF)
+endif()
+if(ENABLE_VULKAN)
+    add_definitions(-DMTM_HAVE_VULKAN)
+endif()
+
+if(MACOSX OR HarmonyOS)
+    set(ENABLE_TSCSDK OFF)
+else()
+    set(ENABLE_TSCSDK ON)
+endif()
+if(ENABLE_TSCSDK)
+    add_definitions(-DMTM_HAVE_TSCSDK)
+endif()
+add_definitions(-DMTM_HAVE_JPUSHER)
+
+#**********************************************************************************#
+# Define work dir and sub dirs
+#**********************************************************************************#
+set(MTM_DEPS_DIR ${CMAKE_SOURCE_DIR}/Dependencies/${PLATFORM_DIR})
+message(STATUS "MTM_DEPS_DIR:${MTM_DEPS_DIR}")

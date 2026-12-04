@@ -1,0 +1,14 @@
+{
+  "name": "rtcdemo",
+  "version": "1.0.0",
+  "description": "Example application for HJRtcUnified Agora and TRTC sessions.",
+  "main": "",
+  "author": "huajiao",
+  "license": "LGPL-2.1-or-later",
+  "dependencies": {
+    "@hj-live/hjrtcunified": "file:../../hjrtcunified",
+    "@shengwang/rtc-full": "4.6.70-rc.1",
+    "@tencentcloud/liteavsdk_professional": "13.5.9128"
+  }
+}
+

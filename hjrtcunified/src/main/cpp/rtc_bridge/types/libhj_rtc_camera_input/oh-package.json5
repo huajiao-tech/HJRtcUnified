@@ -1,0 +1,6 @@
+{
+  "name": "libhj_rtc_camera_input.so",
+  "version": "1.0.0",
+  "description": "Optional CameraKit input for hjrtcunified",
+  "types": "./index.d.ts"
+}
