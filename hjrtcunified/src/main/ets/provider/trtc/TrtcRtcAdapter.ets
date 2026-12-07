@@ -38,7 +38,6 @@ export class TrtcRtcAdapter implements RtcProviderAdapter, TRTCCloudCallback {
   private spectrumCallback?: (bands: number[], timestamp: number) => void
   private currentUserId: string = ''
   private currentChannelId: string = ''
-  private currentVolume: number = 0
   private audioLevelObservers: Map<string, (sample: RtcAudioLevelSample) => void> = new Map()
   private allowedRemoteUsers?: Set<string>
   private manualAudioReceive: boolean = false
@@ -225,9 +224,11 @@ export class TrtcRtcAdapter implements RtcProviderAdapter, TRTCCloudCallback {
     if (this.cloud && !this.exiting) this.audioFrameSink?.onFrame(frame.data, frame.sampleRate, frame.channel)
   }
   onUserVoiceVolume(userVolumes: Array<TRTCVolumeInfo>, _userVolumesCount: number,
-    totalVolume: number): void {
+    _totalVolume: number): void {
     if (!this.cloud || this.exiting) return
-    this.currentVolume = totalVolume
+    // 音量观察者可在回调中更换频谱订阅；本次样本只属于进入回调时的订阅。
+    const callback = this.spectrumCallback
+    const spectrumUser = this.spectrumUserId, spectrumOwner = this.spectrumOwner
     const now = Date.now()
     if (this.inRoom && this.audioLevelObservers.size > 0) {
       const levels: RtcAudioLevel[] = []
@@ -239,19 +240,24 @@ export class TrtcRtcAdapter implements RtcProviderAdapter, TRTCCloudCallback {
       })
       const sample: RtcAudioLevelSample = { channelId: this.currentChannelId,
         sampledAtEpochMs: now, levels: levels }
-      this.audioLevelObservers.forEach((observer: (value: RtcAudioLevelSample) => void): void => {
+      const observers = new Map<string, (value: RtcAudioLevelSample) => void>(this.audioLevelObservers)
+      observers.forEach((observer: (value: RtcAudioLevelSample) => void, owner: string): void => {
+        if (this.audioLevelObservers.get(owner) !== observer) return
         try { observer(sample) } catch (_error) {}
       })
     }
-    const callback = this.spectrumCallback
-    if (!callback) return
+    if (!callback || callback !== this.spectrumCallback || spectrumUser !== this.spectrumUserId ||
+      spectrumOwner !== this.spectrumOwner) return
     for (const info of userVolumes) {
-      if (info.userId !== this.spectrumUserId &&
-        !(info.userId === '' && this.spectrumUserId === this.currentUserId)) continue
+      if (info.userId !== spectrumUser &&
+        !(info.userId === '' && spectrumUser === this.currentUserId)) continue
+      // 未提供频谱数据的音量通知不作为频谱样本交付。
+      if (!info.spectrumData || !Number.isInteger(info.spectrumDataLength) || info.spectrumDataLength <= 0) continue
       const bands: number[] = []
       const count = Math.min(info.spectrumDataLength, info.spectrumData.length)
+      if (count === 0) continue
       for (let index = 0; index < count; index++) bands.push(info.spectrumData[index])
-      callback(bands, Date.now())
+      callback(bands, now)
       return
     }
   }
@@ -373,7 +379,6 @@ export class TrtcRtcAdapter implements RtcProviderAdapter, TRTCCloudCallback {
     this.audioLevelObservers.clear()
     this.privateMapKey = undefined
     this.pendingPrivateMapKey = undefined
-    this.currentVolume = 0
     this.volumeParams = undefined
     this.videoInputHost = undefined
     this.videoProfile = undefined
@@ -699,7 +704,7 @@ export class TrtcRtcAdapter implements RtcProviderAdapter, TRTCCloudCallback {
       this.spectrumCallback = undefined
     }
   }
-  spectrumNow(): number { return this.currentVolume }
+  spectrumNow(): number { return Date.now() }
 
   bindRemoteVideo(viewId: string, userId: string): boolean {
     if (!this.cloud) return false

@@ -31,6 +31,30 @@ function loadService() {
   return { service: new scope.exports.AgoraService(), sdk };
 }
 
+test('Agora PCM capability follows the effective sink without evaluating shouldCapture twice', async () => {
+  const { service } = loadService(); service.initCore = async () => true; let checked = 0;
+  await service.initWithHost({}, 'app', undefined, { shouldCapture() { checked++; return false; }, onFrame() {} });
+  assert.equal(service.hasAudioFrameSink(), false); assert.equal(checked, 1);
+  await service.initWithHost({}, 'app', undefined, { onFrame() {} });
+  assert.equal(service.hasAudioFrameSink(), true);
+});
+
+test('Agora level dispatch defers added observers and skips observers cancelled by an earlier callback', () => {
+  const { service } = loadService();
+  service.rtcEngine = { enableAudioVolumeIndication: () => 0 };
+  service.currentInitToken = 1; service.isJoin = true; service.channelId = 'room'; service.initHandler();
+  let first = 0, removed = 0, replacement = 0, stopReplacement;
+  const stopFirst = service.subscribeAudioLevels('first', () => {
+    first++; stopFirst(); stopRemoved();
+    stopReplacement = service.subscribeAudioLevels('replacement', () => { replacement++; });
+  });
+  const stopRemoved = service.subscribeAudioLevels('removed', () => { removed++; });
+  const emit = () => service.config.mEventHandler.onAudioVolumeIndication([{ uid: 2, volume: 20 }], 20);
+  emit(); assert.equal(first, 1); assert.equal(removed, 0); assert.equal(replacement, 0);
+  emit(); assert.equal(first, 1); assert.equal(removed, 0); assert.equal(replacement, 1);
+  stopReplacement();
+});
+
 test('Agora reports remote camera off/on without treating frozen video as camera off', () => {
   const { service, sdk } = loadService();
   const seen = [];

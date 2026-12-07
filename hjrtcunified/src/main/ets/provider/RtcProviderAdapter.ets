@@ -1,7 +1,7 @@
 import { RtcAudioLevelSample, RtcCapability, RtcConnectionState, RtcError, RtcErrorCode, RtcJoinRequest,
-  RtcRole, RtcResult, RtcSessionOptions } from '../api/RtcTypes'
+  RtcRemoteStream, RtcRole, RtcResult, RtcSessionOptions } from '../api/RtcTypes'
 
-// 适配器只报告厂商事实；RtcSession 根据当前阶段决定更新状态、通知页面或清理资源。
+// 厂商适配器的事件边界；RtcSession 根据会话状态处理事件与资源清理。
 export interface RtcProviderEvents {
   joined(): void
   // SDK 自行离房（踢出、房间解散等），由会话统一清理并转发 left。
@@ -20,7 +20,7 @@ export interface RtcProviderEvents {
 export interface RtcProviderAdapter {
   // 只做厂商参数/宿主能力校验，不创建引擎；因此无效请求不会抢占当前活动会话。
   validate(request: RtcJoinRequest, options: RtcSessionOptions): RtcError | undefined
-  // 检查本次请求能否沿用已初始化引擎，如 Agora 要求 appId 不变。
+  // 校验请求是否与已准备的引擎配置兼容，例如 Agora 的 appId 必须一致。
   matchesPrepared(request: RtcJoinRequest): boolean
   isValidUserId(userId: string): boolean
   init(options: RtcSessionOptions, request: RtcJoinRequest): Promise<boolean>
@@ -28,7 +28,7 @@ export interface RtcProviderAdapter {
   join(request: RtcJoinRequest): boolean
   // 完整清理后才 resolve；失败须 reject，让会话保留占用并允许再次释放。
   release(): Promise<void>
-  // 能力取决于厂商及宿主配置；新增实现不能对未实现的操作一律宣称支持。
+  // 返回当前厂商和宿主配置下可用的能力。
   supports(capability: RtcCapability): boolean
   setRole(role: RtcRole, privateMapKey?: string): RtcResult
   setLocalAudioEnabled(enabled: boolean): RtcResult
@@ -36,6 +36,8 @@ export interface RtcProviderAdapter {
   setRemoteAudioPlaybackMuted(muted: boolean, userId?: string): RtcResult
   // undefined restores ordinary subscriptions; [] keeps all remote audio unsubscribed.
   setRemoteAudioSubscription(userIds?: string[]): RtcResult
+  // undefined 恢复同房间流发现；显式列表是业务主流映射的完整快照，[] 停止所有远端流。
+  setRemoteStreams?(streams?: RtcRemoteStream[]): RtcResult
   subscribeAudioLevels(owner: string, callback: (sample: RtcAudioLevelSample) => void): () => void
   subscribeSpectrum(owner: string, userId: string,
     callback: (bands: number[], timestamp: number) => void): () => void

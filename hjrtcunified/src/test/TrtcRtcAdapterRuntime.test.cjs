@@ -117,6 +117,70 @@ function fixture() {
   return { adapter, events };
 }
 
+test('TRTC level dispatch defers added observers and skips observers cancelled by an earlier callback', async () => {
+  const { adapter } = fixture(); await adapter.init({ context: {} }, request);
+  adapter.join(request); adapter.onEnterRoom(1);
+  let first = 0, removed = 0, replacement = 0;
+  const stopFirst = adapter.subscribeAudioLevels('first', () => {
+    first++; stopFirst(); stopRemoved();
+    adapter.subscribeAudioLevels('replacement', () => { replacement++; });
+  });
+  const stopRemoved = adapter.subscribeAudioLevels('removed', () => { removed++; });
+  const emit = () => adapter.onUserVoiceVolume([{ userId: 'bob', volume: 40 }], 1, 40);
+  try {
+    emit(); assert.equal(first, 1); assert.equal(removed, 0); assert.equal(replacement, 0);
+    emit(); assert.equal(first, 1); assert.equal(removed, 0); assert.equal(replacement, 1);
+  } finally { const leaving = adapter.release(); adapter.onExitRoom(0); await leaving; }
+});
+
+test('TRTC starts spectrum from the next valid sample when a level callback subscribes to it', async () => {
+  const { adapter } = fixture(); await adapter.init({ context: {} }, request);
+  adapter.join(request); adapter.onEnterRoom(1);
+  let samples = 0, stopSpectrum;
+  adapter.subscribeAudioLevels('l', () => {
+    if (!stopSpectrum) stopSpectrum = adapter.subscribeSpectrum('s', 'bob', () => { samples++; });
+  });
+  try {
+    assert.doesNotThrow(() => adapter.onUserVoiceVolume([{ userId: 'bob', volume: 40 }], 1, 40));
+    assert.equal(samples, 0);
+    // Voice volume notifications may have no spectrum payload.
+    assert.doesNotThrow(() => adapter.onUserVoiceVolume([{ userId: 'bob', volume: 40 }], 1, 40));
+    adapter.onUserVoiceVolume([{ userId: 'bob', volume: 40, spectrumData: new Float32Array(), spectrumDataLength: 0 }], 1, 40);
+    assert.equal(samples, 0);
+    adapter.onUserVoiceVolume([{ userId: 'bob', volume: 40, spectrumData: Float32Array.of(0.1), spectrumDataLength: 1 }], 1, 40);
+    assert.equal(samples, 1);
+  } finally { const leaving = adapter.release(); adapter.onExitRoom(0); await leaving; }
+});
+
+test('TRTC does not deliver an old spectrum sample to a replacement subscription', async () => {
+  const { adapter } = fixture(); await adapter.init({ context: {} }, request);
+  adapter.join(request); adapter.onEnterRoom(1); const seen = [];
+  adapter.subscribeSpectrum('s', 'bob', () => seen.push('old'));
+  const stopLevels = adapter.subscribeAudioLevels('l', () => {
+    adapter.subscribeSpectrum('s', 'bob', () => seen.push('new')); stopLevels();
+  });
+  try {
+    const sample = [{ userId: 'bob', volume: 40, spectrumData: Float32Array.of(0.1), spectrumDataLength: 1 }];
+    adapter.onUserVoiceVolume(sample, 1, 40); assert.deepEqual(seen, []);
+    adapter.onUserVoiceVolume(sample, 1, 40); assert.deepEqual(seen, ['new']);
+  } finally { const leaving = adapter.release(); adapter.onExitRoom(0); await leaving; }
+});
+
+test('TRTC spectrumNow returns UNIX milliseconds matching the original spectrum callback clock', async () => {
+  const { adapter } = fixture(); await adapter.init({ context: {} }, request);
+  adapter.join(request); adapter.onEnterRoom(1);
+  try {
+    let timestamp;
+    adapter.subscribeSpectrum('s', 'bob', (_bands, at) => { timestamp = at; });
+    const before = Date.now();
+    adapter.onUserVoiceVolume([{ userId: 'bob', volume: 65, spectrumData: Float32Array.of(0.1), spectrumDataLength: 1 }], 1, 65);
+    const now = adapter.spectrumNow(), after = Date.now();
+    assert.ok(timestamp >= before && timestamp <= after);
+    assert.ok(now >= timestamp && now <= after);
+    assert.notEqual(now, 65, 'total volume is not a clock');
+  } finally { const leaving = adapter.release(); adapter.onExitRoom(0); await leaving; }
+});
+
 test('TRTC forwards remote camera off/on and ignores callbacks after release', async () => {
   const { adapter, events } = fixture();
   await adapter.init({ context: {} }, request);
@@ -638,7 +702,8 @@ test('TRTC forwards SEI, PCM, and spectrum callbacks and clears them on release'
     spectrumDataLength: 2 }], 1, 65);
   assert.ok(Math.abs(bands[0][0][0] - 0.2) < 0.00001);
   assert.equal(bands[0][0][1], 0.5);
-  assert.equal(adapter.spectrumNow(), 65);
+  const now = adapter.spectrumNow();
+  assert.ok(now >= bands[0][1] && now - bands[0][1] < 1000);
   unsubscribe();
   cloud.callback.onUserVoiceVolume([{ userId: 'bob', spectrumData: Float32Array.from([1]),
     spectrumDataLength: 1 }], 1, 0);
@@ -654,12 +719,13 @@ test('TRTC video PK does not register PCM callbacks when the host does not need 
   const { adapter } = fixture();
   const videoRequest = { ...request, role: 'broadcaster', mediaMode: 'video', localAudioEnabled: true,
     localVideoEnabled: true, videoProfile: { width: 360, height: 640, frameRate: 15, bitrate: 900 } };
-  let started = 0;
+  let started = 0, checked = 0;
   await adapter.init({ context: {}, videoInputHost: { updateInputSurface() {} }, audioFrameSink: {
-    shouldCapture() { return false; }, onStart() { started++; }, onFrame() {}
+    shouldCapture() { checked++; return false; }, onStart() { started++; }, onFrame() {}
   } }, videoRequest);
   assert.equal(started, 0);
   assert.equal(adapter.supports('pcm-frames'), false);
+  assert.equal(checked, 1); assert.equal(adapter.supports('unknown'), false);
   assert.equal(cloud.calls.some(call => call[0] === 'audioFormat' || call[0] === 'audioCallback'), false);
   assert.equal(adapter.join(videoRequest), true);
   assert.deepEqual(cloud.calls.find(call => call[0] === 'recvMode'), ['recvMode', true, true]);

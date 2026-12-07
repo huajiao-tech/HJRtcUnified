@@ -1,4 +1,4 @@
-import { RTC_AGORA, RTC_TRTC, RtcErrorCode, RtcSessionOptions } from '../api/RtcTypes'
+import { RTC_AGORA, RTC_TRTC, RTC_ZEGO, RtcErrorCode, RtcSessionOptions } from '../api/RtcTypes'
 import { RtcProviderAdapter, RtcProviderEvents } from './RtcProviderAdapter'
 
 export interface RtcProviderCreateResult {
@@ -7,7 +7,8 @@ export interface RtcProviderCreateResult {
 }
 
 function importErrorCode(provider: string, error: ESObject): RtcErrorCode {
-  const sdkName = provider === RTC_AGORA ? '@shengwang/rtc-full' : '@tencentcloud/liteavsdk_professional'
+  const sdkName = provider === RTC_AGORA ? '@shengwang/rtc-full' :
+    provider === RTC_ZEGO ? '@zego/zego-express-engine' : '@tencentcloud/liteavsdk_professional'
   const message = String(error).toLowerCase()
   const missingModule = message.match(
     /(?:cannot find module|module not found|failed to resolve module|could not find module)\s*:?\s*['"`]?([^\s'"`:,;()]+)/)
@@ -16,10 +17,9 @@ function importErrorCode(provider: string, error: ESObject): RtcErrorCode {
 }
 
 /**
- * 厂商选择只看显式 provider，不做静默回退。
- * 接入时需一起检查：RtcCredential 凭据类型、adapter 实现、此处注册、SDK 依赖与回归测试。
- * 各厂商的入房回调和错误统一交给 RtcProviderEvents，避免页面直接接触厂商 SDK。
- * 只新增一个 provider 分支并不代表接入完成，还需验证视频输入、渲染和失败释放契约。
+ * 根据显式 provider 创建厂商适配器，不自动回退到其他厂商。
+ * 适配器按需装载；未选择的厂商不会在此初始化。
+ * 各厂商的入房结果和错误通过 RtcProviderEvents 转换为统一会话事件。
  */
 export class RtcProviderFactory {
   // 未知 provider 与已知厂商装载失败分开报告，不自动切换厂商。
@@ -36,6 +36,14 @@ export class RtcProviderFactory {
       try {
         const module = await import('./trtc/TrtcRtcAdapter')
         try { return { adapter: new module.TrtcRtcAdapter(events) } }
+        catch (_error) { return { error: 'init-failed' } }
+      } catch (error) { return { error: importErrorCode(provider, error) } }
+    }
+    if (provider === RTC_ZEGO) {
+      try {
+        // 运行时只为选中的厂商装载适配器，避免声网/腾讯会话主动加载 ZEGO SDK 和发送桥。
+        const module = await import('./zego/ZegoRtcAdapter')
+        try { return { adapter: new module.ZegoRtcAdapter(events) } }
         catch (_error) { return { error: 'init-failed' } }
       } catch (error) { return { error: importErrorCode(provider, error) } }
     }

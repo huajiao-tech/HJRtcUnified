@@ -1,6 +1,6 @@
 import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit'
 import {
-  RTC_AGORA, RTC_TRTC, TRTC_LIVE,
+  RTC_AGORA, RTC_TRTC, RTC_ZEGO, TRTC_LIVE,
   RtcClient, RtcEvent, RtcEventCallbackListener, RtcJoinRequest, RtcMediaMode,
   RtcRole, RtcSession, RtcSubscription, RtcRemoteVideo, RtcLocalVideo,
   RtcVideoBinding, RtcVideoProfile, CameraKitVideoInputHost, CameraKitVideoInputErrorCode
@@ -30,6 +30,15 @@ struct RtcDemoPage {
   @State private userSig2: string = ''
   @State private otherUserSig: string = ''
   @State private privateMapKey: string = ''
+  @State private zegoAppId: string = ''
+  @State private zegoToken1: string = ''
+  @State private zegoToken2: string = ''
+  @State private otherZegoToken: string = ''
+  @State private zegoPublishStreamId1: string = 'test_stream_1'
+  @State private zegoPublishStreamId2: string = 'test_stream_2'
+  @State private otherZegoPublishStreamId: string = ''
+  @State private zegoRemoteUserId: string = ''
+  @State private zegoRemoteStreamId: string = ''
   @State private remoteUserId: string = ''
   @State private remoteVideoOffUsers: string[] = []
   @State private status: string = '未入房'
@@ -64,7 +73,7 @@ struct RtcDemoPage {
     void this.releaseSession()
   }
 
-  // Demo 为两个测试身份分别保留签名；UserSig 必须与本次填写的用户 ID 对应。
+  // 示例分别保存两个测试用户的 UserSig，签名须与所选用户 ID 匹配。
   private selectedUserSig(): string {
     const userId = this.userId.trim()
     if (userId === '1') return this.userSig1
@@ -77,6 +86,36 @@ struct RtcDemoPage {
     if (userId === '1') this.userSig1 = value
     else if (userId === '2') this.userSig2 = value
     else this.otherUserSig = value
+  }
+
+  // 按用户 ID 保存和选择 Token，确保凭据与当前测试用户匹配。
+  private selectedZegoToken(): string {
+    const userId = this.userId.trim()
+    if (userId === '1') return this.zegoToken1
+    if (userId === '2') return this.zegoToken2
+    return this.otherZegoToken
+  }
+
+  private updateSelectedZegoToken(value: string): void {
+    const userId = this.userId.trim()
+    if (userId === '1') this.zegoToken1 = value
+    else if (userId === '2') this.zegoToken2 = value
+    else this.otherZegoToken = value
+  }
+
+  // 按用户 ID 保存推流 ID，支持默认测试流和自定义业务流。
+  private selectedZegoPublishStreamId(): string {
+    const userId = this.userId.trim()
+    if (userId === '1') return this.zegoPublishStreamId1
+    if (userId === '2') return this.zegoPublishStreamId2
+    return this.otherZegoPublishStreamId
+  }
+
+  private updateSelectedZegoPublishStreamId(value: string): void {
+    const userId = this.userId.trim()
+    if (userId === '1') this.zegoPublishStreamId1 = value
+    else if (userId === '2') this.zegoPublishStreamId2 = value
+    else this.otherZegoPublishStreamId = value
   }
 
   private makeRequest(): RtcJoinRequest | undefined {
@@ -110,6 +149,27 @@ struct RtcDemoPage {
         provider: RTC_AGORA,
         credential: { provider: RTC_AGORA, appId: this.appId.trim(),
           token: this.agoraAppIdOnly ? '' : this.token.trim() },
+        channelId: channelId, userId: userId, role: role, mediaMode: mediaMode,
+        localAudioEnabled: localAudioEnabled, localVideoEnabled: localVideoEnabled,
+        videoProfile: localVideoEnabled ? DEMO_VIDEO_PROFILE : undefined
+      }
+    }
+    if (this.provider === RTC_ZEGO) {
+      const appId = Number(this.zegoAppId.trim())
+      const token = this.selectedZegoToken().trim()
+      const publishStreamId = this.selectedZegoPublishStreamId().trim()
+      // 主播必须有发布流 ID；远端身份与流 ID 要成对填写，全部留空则使用同房间发现。
+      if (!Number.isInteger(appId) || appId <= 0 || appId > 4294967295 || !token ||
+        (role === 'broadcaster' && !publishStreamId) ||
+        (!!this.zegoRemoteUserId.trim() !== !!this.zegoRemoteStreamId.trim())) {
+        this.errorText = '请填写 ZEGO AppID、Token 和主播推流 ID；远端用户与流 ID 须成对填写'
+        this.showConnectionSettings = true
+        return undefined
+      }
+      return {
+        provider: RTC_ZEGO,
+        credential: { provider: RTC_ZEGO, appId: appId, token: token },
+        publishStreamId: publishStreamId || undefined,
         channelId: channelId, userId: userId, role: role, mediaMode: mediaMode,
         localAudioEnabled: localAudioEnabled, localVideoEnabled: localVideoEnabled,
         videoProfile: localVideoEnabled ? DEMO_VIDEO_PROFILE : undefined
@@ -234,7 +294,7 @@ struct RtcDemoPage {
     this.busy = true
     this.status = '准备入房…'
     try {
-      // 上一页面退出时的释放若失败，必须先清掉旧引擎占用。
+      // 重新入房前重试上一次页面退出时未完成的资源释放。
       const previousSession = detachedSession
       if (previousSession) {
         this.status = '正在清理上次会话…'
@@ -252,6 +312,8 @@ struct RtcDemoPage {
       // 仅发布本地媒体时请求对应权限，纯观众无需开启本机采集。
       if (request.localAudioEnabled) {
         const granted = await this.requestPermission('ohos.permission.MICROPHONE')
+        // 授权弹窗期间页面可能已退出，不能再继续申请权限或启动本轮会话。
+        if (this.disposed) return
         if (!granted) {
           this.errorText = '未获得麦克风权限，无法开麦入房'
           this.status = '未入房'
@@ -260,6 +322,7 @@ struct RtcDemoPage {
       }
       if (request.localVideoEnabled) {
         const granted = await this.requestPermission('ohos.permission.CAMERA')
+        if (this.disposed) return
         if (!granted) {
           this.errorText = '未获得相机权限，无法发送本地视频'
           this.status = '未入房'
@@ -294,6 +357,28 @@ struct RtcDemoPage {
       this.subscription = session.subscribe(new RtcEventCallbackListener((event: RtcEvent): void => {
         this.onRtcEvent(session, event)
       }))
+      if (request.provider === RTC_ZEGO) {
+        // 先准备引擎并应用业务流快照，再提交入房，避免自动拉流先于业务映射而短暂收错流。
+        // 未提供远端映射时使用同房间流发现，支持双端示例互通。
+        const prepared = await session.prepare(request)
+        if (this.disposed || this.session !== session || this.closing) return
+        if (!prepared.ok) {
+          const released = await this.releaseSession()
+          if (released) this.errorText = `ZEGO 初始化失败：${prepared.error?.code ?? 'init-failed'}`
+          return
+        }
+        if (this.zegoRemoteUserId.trim()) {
+          const mapped = session.setRemoteStreams([
+            { userId: this.zegoRemoteUserId.trim(), streamId: this.zegoRemoteStreamId.trim() }
+          ])
+          if (!mapped.ok) {
+            const released = await this.releaseSession()
+            if (released) this.errorText = `远端流映射无效：${mapped.error?.code ?? 'invalid-request'}`
+            return
+          }
+          this.remoteUserId = this.zegoRemoteUserId.trim()
+        }
+      }
       this.status = '正在入房…'
       this.connectionState = 'connecting'
       this.joinSubmittedAt = Date.now()
@@ -621,6 +706,17 @@ struct RtcDemoPage {
                   this.errorText = ''
                 })
                 .fontSize(14).height(44).borderRadius(22).layoutWeight(1)
+              Button('即构 ZEGO')
+                .backgroundColor(this.provider === RTC_ZEGO ? '#1677FF' : '#E8EAF0')
+                .fontColor(this.provider === RTC_ZEGO ? '#FFFFFF' : '#1C1C1E')
+                .enabled(!this.busy && !this.session)
+                .onClick(() => {
+                  this.provider = RTC_ZEGO
+                  if (!this.userId.trim()) this.userId = '1'
+                  this.showConnectionSettings = true
+                  this.errorText = ''
+                })
+                .fontSize(14).height(44).borderRadius(22).layoutWeight(1)
             }.width('100%')
             Text('用户 ID').fontSize(14).fontColor('#1C1C1E').width('100%')
             TextInput({ text: this.userId, placeholder: '本端用户 ID' })
@@ -696,6 +792,41 @@ struct RtcDemoPage {
                     .onChange((value: string) => { this.privateMapKey = value })
                     .enabled(!this.busy && !this.session).fontSize(14).fontColor('#1C1C1E')
                     .height(46).backgroundColor('#F1F2F6').borderRadius(10).width('100%')
+                } else if (this.provider === RTC_ZEGO) {
+                  Text('ZEGO AppID').fontSize(13).fontColor('#6B7280').width('100%')
+                  TextInput({ text: this.zegoAppId, placeholder: 'AppID' })
+                    .type(InputType.Number).onChange((value: string) => { this.zegoAppId = value })
+                    .enabled(!this.busy && !this.session).width('100%')
+                  Row({ space: 10 }) {
+                    Button('测试用户 1')
+                      .backgroundColor(this.userId.trim() === '1' ? '#1677FF' : '#E8EAF0')
+                      .fontColor(this.userId.trim() === '1' ? '#FFFFFF' : '#1C1C1E')
+                      .onClick(() => { this.userId = '1' })
+                      .enabled(!this.busy && !this.session).layoutWeight(1)
+                    Button('测试用户 2')
+                      .backgroundColor(this.userId.trim() === '2' ? '#1677FF' : '#E8EAF0')
+                      .fontColor(this.userId.trim() === '2' ? '#FFFFFF' : '#1C1C1E')
+                      .onClick(() => { this.userId = '2' })
+                      .enabled(!this.busy && !this.session).layoutWeight(1)
+                  }.width('100%')
+                  Text(this.userId.trim() === '1' ? '用户 ID 1 的临时 Token' :
+                    this.userId.trim() === '2' ? '用户 ID 2 的临时 Token' : '本次用户的 Token')
+                    .fontSize(13).fontColor('#6B7280').width('100%')
+                  TextInput({ text: this.selectedZegoToken(), placeholder: '为当前用户 ID 生成的完整 Token' })
+                    .type(InputType.Password).onChange((value: string) => { this.updateSelectedZegoToken(value) })
+                    .enabled(!this.busy && !this.session).width('100%')
+                  Text('本端推流 ID（主播必填）').fontSize(13).fontColor('#6B7280').width('100%')
+                  TextInput({ text: this.selectedZegoPublishStreamId(), placeholder: '服务端分配的 sn / streamID' })
+                    .onChange((value: string) => { this.updateSelectedZegoPublishStreamId(value) })
+                    .enabled(!this.busy && !this.session).width('100%')
+                  Text('远端主流（可选；留空自动发现同房间流）')
+                    .fontSize(13).fontColor('#6B7280').width('100%')
+                  TextInput({ text: this.zegoRemoteUserId, placeholder: '远端用户 ID' })
+                    .onChange((value: string) => { this.zegoRemoteUserId = value })
+                    .enabled(!this.busy && !this.session).width('100%')
+                  TextInput({ text: this.zegoRemoteStreamId, placeholder: '远端 sn / streamID' })
+                    .onChange((value: string) => { this.zegoRemoteStreamId = value })
+                    .enabled(!this.busy && !this.session).width('100%')
                 } else {
                   Text('声网 App ID').fontSize(13).fontColor('#6B7280').width('100%')
                   TextInput({ text: this.appId, placeholder: 'App ID' })

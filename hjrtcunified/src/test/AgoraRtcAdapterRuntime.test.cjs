@@ -9,7 +9,11 @@ const file = path.resolve(__dirname, '../main/ets/provider/agora/AgoraRtcAdapter
 const instances = [];
 class MockAgoraService {
   constructor() { this.currentInitToken = 1; instances.push(this); }
-  async initWithHost(context, appId, host, sink) { this.initArgs = [context, appId, host, sink]; return true; }
+  async initWithHost(context, appId, host, sink) {
+    this.initArgs = [context, appId, host, sink];
+    this.audioSink = sink?.shouldCapture?.() === false ? undefined : sink; return true;
+  }
+  hasAudioFrameSink() { return this.audioSink !== undefined; }
   AudioConfigEngineEx() { this.config = 'audio'; }
   videoConfigEngineEx(width, height, frameRate, bitrate) { this.config = [width, height, frameRate, bitrate]; }
   setRtcRole(broadcaster) { this.broadcaster = broadcaster; return true; }
@@ -61,6 +65,13 @@ const audioRequest = { provider: 'a', credential: { provider: 'a', appId: 'app',
 const quietEvents = { joined() {}, remoteUserJoined() {}, remoteUserLeft() {}, remoteVideoAvailable() {},
   dataMessage() {},
   connectionState() {}, failure() {} };
+
+test('Agora exposes the effective PCM sink and rejects unknown capabilities', async () => {
+  const adapter = new AgoraRtcAdapter(quietEvents); let checked = 0;
+  await adapter.init({ context: {}, audioFrameSink: { shouldCapture() { checked++; return false; }, onFrame() {} } }, audioRequest);
+  assert.equal(adapter.supports('pcm-frames'), false); assert.equal(checked, 1);
+  assert.equal(adapter.supports('unknown'), false); await adapter.release();
+});
 
 test('Agora adapter forwards remote camera availability with numeric UID as string', async () => {
   const seen = [];

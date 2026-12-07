@@ -58,6 +58,8 @@ export class AgoraService {
   private roomAudioRestricted: boolean = false
   private localRtcUid: number = 0
 
+  public hasAudioFrameSink(): boolean { return this.audioFrameSink !== undefined }
+
   public subscribeAudioLevels(owner: string, callback: (sample: AgoraAudioLevelSample) => void): () => void {
     this.audioLevelObservers.set(owner, callback)
     return (): void => {
@@ -188,7 +190,10 @@ export class AgoraService {
         const sample: AgoraAudioLevelSample = {
           channel: this.channelId, sampledAtEpochMs: Date.now(), levels: levels
         }
-        this.audioLevelObservers.forEach((observer: (value: AgoraAudioLevelSample) => void): void => {
+        // 回调可增删订阅；新订阅从下一次采样开始接收，已取消的订阅不再交付。
+        const observers = new Map<string, (value: AgoraAudioLevelSample) => void>(this.audioLevelObservers)
+        observers.forEach((observer: (value: AgoraAudioLevelSample) => void, owner: string): void => {
+          if (this.audioLevelObservers.get(owner) !== observer) return
           try { observer(sample) } catch (_) { RtcLogger.w(TAG, 'audio level observer failed') }
         })
       },
