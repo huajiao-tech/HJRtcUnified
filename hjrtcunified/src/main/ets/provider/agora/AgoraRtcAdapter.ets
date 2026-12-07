@@ -133,11 +133,14 @@ export class AgoraRtcAdapter implements RtcProviderAdapter {
   }
 
   supports(capability: RtcCapability): boolean {
+    if (capability === 'remote-stream-mapping') return false
     if (capability === 'video-send' || capability === 'local-video') {
       return this.options?.videoInputHost !== undefined
     }
-    if (capability === 'pcm-frames') return this.options?.audioFrameSink !== undefined
-    return true
+    if (capability === 'pcm-frames') return this.service.hasAudioFrameSink()
+    return capability === 'audio' || capability === 'remote-video' || capability === 'remote-audio-mute' ||
+      capability === 'remote-audio-subscription' || capability === 'audio-levels' ||
+      capability === 'data-message' || capability === 'spectrum'
   }
 
   setRole(role: RtcRole): RtcResult {

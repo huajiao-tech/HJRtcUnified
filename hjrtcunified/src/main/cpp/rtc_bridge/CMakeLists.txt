@@ -54,3 +54,13 @@ target_link_libraries(rtc_video_bridge PRIVATE
 add_library(hj_rtc_camera_input SHARED hj_rtc_camera_input.cpp)
 target_link_libraries(hj_rtc_camera_input PRIVATE
     libace_napi.z.so libEGL.so libGLESv3.so libnative_image.so libnative_window.so)
+
+# ZEGO 送帧单独建库，通用帧桥不包含厂商 API，保留原有声网/腾讯的视频输入路径。
+# 编译时只使用 SDK 头文件检查 ABI；运行时在引擎创建后通过 dlopen/dlsym 解析入口。
+# 不直接链接 ZEGO so，避免为其他厂商的运行路径引入其 DT_NEEDED 依赖。
+set(ZEGO_PACKAGE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../oh_modules/@zego/zego-express-engine)
+add_library(hj_rtc_zego_bridge SHARED ZegoVideoSender.cpp)
+target_include_directories(hj_rtc_zego_bridge PRIVATE
+    ${ZEGO_PACKAGE}/src/main/resources/rawfile/include)
+target_compile_definitions(hj_rtc_zego_bridge PRIVATE _OS_OHOS_)
+target_link_libraries(hj_rtc_zego_bridge PRIVATE libace_napi.z.so libdl.so)

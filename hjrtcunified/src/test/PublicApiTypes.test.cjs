@@ -14,7 +14,7 @@ test('public session passes strict TypeScript semantic checks (not ArkTS/ArkUI c
   sources.set(path.resolve(root, 'Context.ts'), 'interface Context {}');
   sources.set(path.resolve(root, 'ArktsGlobals.d.ts'), 'type ESObject = object;');
   sources.set(path.resolve(root, 'JoinRequestTypeCheck.ts'), `
-    import { RTC_AGORA, RTC_TRTC,
+    import { RTC_AGORA, RTC_TRTC, RTC_ZEGO,
       TRTC_LIVE, TRTC_VOICE_CHAT_ROOM, RtcJoinRequest } from './api/RtcTypes';
     import { RtcSession } from './api/RtcSession';
     const base = { channelId: 'room', userId: '123', role: 'audience' as const,
@@ -23,6 +23,8 @@ test('public session passes strict TypeScript semantic checks (not ArkTS/ArkUI c
       credential: { provider: RTC_AGORA, appId: 'app', token: 'token' } };
     const trtc: RtcJoinRequest = { ...base, provider: RTC_TRTC,
       credential: { provider: RTC_TRTC, sdkAppId: 1, userSig: 'sig', scene: TRTC_LIVE } };
+    const zego: RtcJoinRequest = { ...base, provider: RTC_ZEGO, publishStreamId: 'server_sn',
+      credential: { provider: RTC_ZEGO, appId: 1, token: 'token' } };
     const voiceChatRoom: 'voice-chat-room' = TRTC_VOICE_CHAT_ROOM;
     const mismatch: RtcJoinRequest = { ...base, provider: RTC_TRTC,
       // @ts-expect-error TRTC selection cannot use Agora credentials.
@@ -31,6 +33,9 @@ test('public session passes strict TypeScript semantic checks (not ArkTS/ArkUI c
     const unknown: RtcJoinRequest = { ...base, provider: 'other', credential: agora.credential };
     declare const session: RtcSession;
     session.submitJoin(agora);
+    session.submitJoin(zego);
+    session.setRemoteStreams([{ userId: 'bob', streamId: 'server_sn_bob' }]);
+    session.setRemoteStreams(undefined);
     // @ts-expect-error The old ambiguous public method is no longer available.
     session.join(agora);
     void agora; void trtc; void mismatch; void unknown; void voiceChatRoom;

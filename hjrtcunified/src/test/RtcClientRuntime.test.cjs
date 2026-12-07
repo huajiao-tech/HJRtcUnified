@@ -52,7 +52,7 @@ const scope = {
         : { error: provider === 't' ? 'sdk-not-installed' : 'unsupported-provider' } }
     };
     if (name === '../provider/RtcProviderAdapter') return {};
-    if (name === './RtcTypes') return { RTC_AGORA: 'a', RTC_TRTC: 't',
+    if (name === './RtcTypes') return { RTC_AGORA: 'a', RTC_TRTC: 't', RTC_ZEGO: 'z',
       TRTC_LIVE: 'live', TRTC_VOICE_CHAT_ROOM: 'voice-chat-room',
       RtcEventCallbackListener: class {
       constructor(callback) { this.callback = callback; }
@@ -625,3 +625,126 @@ test('joinConfirmed reports missing SDK and rejects a second waiter', async () =
   assert.equal((await first).error.code, 'busy');
   await session.release();
 });
+
+test('audio level subscribers receive samples independently and dispose only their own registration', async () => {
+  const observers = new Map(), first = [], second = [];
+  configureNext = adapter => { adapter.subscribeAudioLevels = (owner, callback) => {
+    observers.set(owner, callback);
+    return () => { if (observers.get(owner) === callback) observers.delete(owner); };
+  }; };
+  const session = RtcClient.createSession({ context: {} });
+  await session.prepare(request);
+  const a = session.subscribeAudioLevels(sample => first.push(sample));
+  const b = session.subscribeAudioLevels(sample => second.push(sample));
+  const sample = { channelId: 'room', sampledAtEpochMs: 123, levels: [{ userId: '456', level: 60 }] };
+  const notify = () => { for (const callback of observers.values()) callback(sample); };
+  notify(); assert.equal(first.length + second.length, 0, 'preparing subscriptions do not deliver before joined');
+  await session.submitJoin(request); instances.at(-1).events.joined();
+  notify(); assert.equal(first.length, 1); assert.equal(second.length, 1);
+  a.dispose(); notify(); assert.equal(first.length, 1); assert.equal(second.length, 2);
+  const late = [...observers.values()];
+  await session.leave();
+  for (const callback of late) callback(sample);
+  assert.equal(second.length, 2); assert.equal(observers.size, 0);
+  b.dispose(); await session.release();
+});
+
+test('leaving stops every audio level subscription even when each stop removes itself', async () => {
+  let stops = 0;
+  configureNext = adapter => { adapter.subscribeAudioLevels = () => () => { stops++; }; };
+  const session = RtcClient.createSession({ context: {} });
+  try {
+    await session.prepare(request);
+    const handles = Array.from({ length: 3 }, () => session.subscribeAudioLevels(() => {}));
+    await session.leave(); assert.equal(stops, 3);
+    handles.forEach(handle => handle.dispose()); assert.equal(stops, 3);
+  } finally { await session.release(); }
+});
+
+for (const kind of ['levels', 'spectrum']) {
+  test(`${kind} handle can retry a failed dispose without losing callback ownership`, async () => {
+    const session = RtcClient.createSession({ context: {} });
+    try {
+      await session.submitJoin(request); const adapter = instances.at(-1); adapter.events.joined();
+      let stopCalls = 0, emit, delivered = 0;
+      const subscribe = (...args) => { emit = args.at(-1); return () => {
+        if (++stopCalls === 1) throw new Error('stop rejected');
+      }; };
+      adapter.subscribeAudioLevels = subscribe; adapter.subscribeSpectrum = subscribe;
+      const handle = kind === 'levels' ? session.subscribeAudioLevels(() => delivered++) :
+        session.subscribeSpectrum('123', () => delivered++);
+      assert.throws(() => handle.dispose(), /stop rejected/);
+      if (kind === 'levels') emit({ channelId: 'room', levels: [], sampledAtEpochMs: 1 }); else emit([1], 1);
+      assert.equal(delivered, 1);
+      handle.dispose(); handle.dispose(); assert.equal(stopCalls, 2);
+    } finally { await session.release(); }
+  });
+
+  test(`${kind} dispose remains retryable when a synchronous SDK event disposes the same handle`, async () => {
+    const session = RtcClient.createSession({ context: {} });
+    try {
+      await session.submitJoin(request); const adapter = instances.at(-1); adapter.events.joined();
+      let handle, stopCalls = 0;
+      const subscribe = () => () => {
+        if (++stopCalls === 1) { handle.dispose(); throw new Error('stop rejected after callback'); }
+      };
+      adapter.subscribeAudioLevels = subscribe; adapter.subscribeSpectrum = subscribe;
+      handle = kind === 'levels' ? session.subscribeAudioLevels(() => {}) : session.subscribeSpectrum('123', () => {});
+      assert.throws(() => handle.dispose(), /stop rejected after callback/);
+      assert.equal(stopCalls, 1, 'a synchronous event must not enter the SDK stop twice');
+      handle.dispose(); assert.equal(stopCalls, 2);
+      handle.dispose(); assert.equal(stopCalls, 2);
+    } finally { await session.release(); }
+  });
+
+  for (const nonError of [false, true]) {
+    test(`${kind} cancellation preserves Error objects and normalizes non-Error failures (${nonError})`, async () => {
+      const session = RtcClient.createSession({ context: {} });
+      try {
+        await session.submitJoin(request); const adapter = instances.at(-1); adapter.events.joined();
+        // Construct the Error in the same VM realm as the production session code.
+        const failure = nonError ? 'native cancellation failed' :
+          vm.runInContext('new Error("native cancellation failed")', vm.createContext(scope));
+        if (!nonError) failure.marker = 42;
+        let stopCalls = 0;
+        const subscribe = () => () => { if (++stopCalls === 1) throw failure; };
+        adapter.subscribeAudioLevels = subscribe; adapter.subscribeSpectrum = subscribe;
+        const handle = kind === 'levels' ? session.subscribeAudioLevels(() => {}) : session.subscribeSpectrum('123', () => {});
+        assert.throws(() => handle.dispose(), error => {
+          if (!nonError) return error === failure && error.marker === 42;
+          return Object.prototype.toString.call(error) === '[object Error]' && error.message === failure;
+        });
+        handle.dispose(); assert.equal(stopCalls, 2);
+      } finally { await session.release(); }
+    });
+  }
+}
+
+test('RTC exception paths satisfy the SDK ArkTS limited-throw rule without building the project',
+  { skip: !ts.ArkTSLinter_1_1 ? 'Requires the HarmonyOS SDK TypeScript checker' : false }, () => {
+    const root = path.resolve(__dirname, '../main/ets');
+    const files = ['api/RtcSession', 'provider/agora/AgoraService', 'provider/trtc/TrtcRtcAdapter',
+      'provider/zego/ZegoRtcAdapter'].map(name => path.join(root, name + '.ets'));
+    const control = path.resolve(__dirname, 'RtcUnsafeThrowControl.ets');
+    const controlSource = 'export function unsafe(): void { try { throw new Error("test"); } ' +
+      'catch (error) { throw error; } }';
+    const options = { noEmit: true, strict: true, skipLibCheck: true, allowNonTsExtensions: true,
+      target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS };
+    const host = ts.createCompilerHost(options);
+    const read = host.getSourceFile.bind(host), exists = host.fileExists.bind(host);
+    host.fileExists = file => path.resolve(file) === control || exists(file);
+    host.getSourceFile = (file, ...args) => {
+      const source = path.resolve(file) === control ? ts.createSourceFile(file, controlSource, args[0]) : read(file, ...args);
+      if (source) source.version = '1';
+      return source;
+    };
+    const builder = ts.createEmitAndSemanticDiagnosticsBuilderProgram([...files, control], options, host);
+    // This checks the reported throw rule only; it does not replace project compilation or SDK resolution.
+    const diagnostics = ts.ArkTSLinter_1_1.runArkTSLinter(builder, undefined, undefined, '1.1')
+      .filter(item => ts.flattenDiagnosticMessageText(item.messageText, ' ').includes('arkts-limited-throw'));
+    assert.equal(diagnostics.filter(item => path.resolve(item.file.fileName) === control).length, 1,
+      'The negative control must reproduce the ArkTS error');
+    const failures = diagnostics.filter(item => path.resolve(item.file.fileName) !== control)
+      .map(item => path.relative(root, item.file.fileName) + ':' + (item.file.getLineAndCharacterOfPosition(item.start).line + 1));
+    assert.deepEqual(failures, []);
+  });

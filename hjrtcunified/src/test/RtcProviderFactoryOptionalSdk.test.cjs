@@ -15,12 +15,13 @@ function loadFactory(available, importFailures = new Map(), constructorFailures 
   const scope = {
     exports: {},
     require(name) {
-      if (name === '../api/RtcTypes') return { RTC_AGORA: 'a', RTC_TRTC: 't' };
+      if (name === '../api/RtcTypes') return { RTC_AGORA: 'a', RTC_TRTC: 't', RTC_ZEGO: 'z' };
       if (name === './RtcProviderAdapter') return {};
       loaded.push(name);
       if (importFailures.has(name)) throw importFailures.get(name);
       if (!available.has(name)) {
-        const sdkName = name === './agora/AgoraRtcAdapter' ? '@shengwang/rtc-full' : '@tencentcloud/liteavsdk_professional';
+        const sdkName = name === './agora/AgoraRtcAdapter' ? '@shengwang/rtc-full' :
+          name === './zego/ZegoRtcAdapter' ? '@zego/zego-express-engine' : '@tencentcloud/liteavsdk_professional';
         throw new Error(`Cannot find module '${sdkName}'`);
       }
       if (name === './agora/AgoraRtcAdapter') return { AgoraRtcAdapter: class {
@@ -29,6 +30,10 @@ function loadFactory(available, importFailures = new Map(), constructorFailures 
       } };
       if (name === './trtc/TrtcRtcAdapter') return { TrtcRtcAdapter: class {
         provider = 't';
+        constructor() { if (constructorFailures.has(name)) throw new Error('constructor failed'); }
+      } };
+      if (name === './zego/ZegoRtcAdapter') return { ZegoRtcAdapter: class {
+        provider = 'z';
         constructor() { if (constructorFailures.has(name)) throw new Error('constructor failed'); }
       } };
       throw new Error(`unexpected import: ${name}`);
@@ -45,13 +50,17 @@ test('only the selected available provider is loaded', async () => {
   const t = loadFactory(new Set(['./trtc/TrtcRtcAdapter']));
   assert.equal((await t.factory.create('t', {}, {})).adapter.provider, 't');
   assert.deepEqual(t.loaded, ['./trtc/TrtcRtcAdapter']);
+  const z = loadFactory(new Set(['./zego/ZegoRtcAdapter']));
+  assert.equal((await z.factory.create('z', {}, {})).adapter.provider, 'z');
+  assert.deepEqual(z.loaded, ['./zego/ZegoRtcAdapter']);
 });
 
 test('missing selected SDK is reported without loading the other provider', async () => {
-  for (const provider of ['a', 't']) {
+  for (const provider of ['a', 't', 'z']) {
     const fixture = loadFactory(new Set());
     assert.equal((await fixture.factory.create(provider, {}, {})).error, 'sdk-not-installed');
-    assert.deepEqual(fixture.loaded, [provider === 'a' ? './agora/AgoraRtcAdapter' : './trtc/TrtcRtcAdapter']);
+    assert.deepEqual(fixture.loaded, [provider === 'a' ? './agora/AgoraRtcAdapter' :
+      provider === 'z' ? './zego/ZegoRtcAdapter' : './trtc/TrtcRtcAdapter']);
   }
 });
 
@@ -70,7 +79,8 @@ test('unknown provider, unrelated import failure, and constructor failure have d
 test('a missing transitive module is not reported as a missing selected SDK', async () => {
   for (const [provider, adapter, sdkName] of [
     ['a', './agora/AgoraRtcAdapter', '@shengwang/rtc-full'],
-    ['t', './trtc/TrtcRtcAdapter', '@tencentcloud/liteavsdk_professional']
+    ['t', './trtc/TrtcRtcAdapter', '@tencentcloud/liteavsdk_professional'],
+    ['z', './zego/ZegoRtcAdapter', '@zego/zego-express-engine']
   ]) {
     for (const message of [
       `Cannot find module 'internal-native' required by '${sdkName}'`,

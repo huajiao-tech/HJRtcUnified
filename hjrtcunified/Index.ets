@@ -8,12 +8,12 @@
  * 接入示例、生命周期和采集宿主约束见本模块 README.md；示例应用的构建与运行见仓库根 README.md。
  */
 export {
-  RTC_AGORA, RTC_TRTC, TRTC_LIVE, TRTC_VOICE_CHAT_ROOM,
+  RTC_AGORA, RTC_TRTC, RTC_ZEGO, TRTC_LIVE, TRTC_VOICE_CHAT_ROOM,
   RtcRole, RtcMediaMode, RtcSessionState, RtcConnectionState, RtcCapability, RtcErrorCode, RtcError, RtcResult,
   RtcAudioLevel, RtcAudioLevelSample,
   RtcSubmitResult, RtcVideoProfile, RtcVideoInputHost, RtcAudioFrameSink,
-  RtcSessionOptions, RtcAgoraCredential, RtcTrtcCredential, RtcCredential,
-  RtcAgoraJoinRequest, RtcTrtcJoinRequest, RtcJoinRequest,
+  RtcSessionOptions, RtcAgoraCredential, RtcTrtcCredential, RtcZegoCredential, RtcCredential, RtcRemoteStream,
+  RtcAgoraJoinRequest, RtcTrtcJoinRequest, RtcZegoJoinRequest, RtcJoinRequest,
   RtcEvent, RtcSubscription, RtcEventListener, RtcEventCallbackListener
 } from './src/main/ets/api/RtcTypes'
 export { RtcClient } from './src/main/ets/api/RtcClient'

@@ -32,10 +32,10 @@ export class CameraKitVideoInputHost implements RtcVideoInputHost {
     }
   }
 
-  constructor(context: Context, provider: 'a' | 't', onError: (code: CameraKitVideoInputErrorCode) => void) {
+  constructor(context: Context, provider: 'a' | 't' | 'z', onError: (code: CameraKitVideoInputErrorCode) => void) {
     this.context = context
     this.onError = onError
-    // 声网使用中间 Surface 把相机纹理绘制成目标尺寸和方向；TRTC 直接接收 CameraKit Surface。
+    // 声网使用中间 Surface 规范相机纹理；TRTC 和 ZEGO 直接接收 CameraKit Surface。
     this.normalizeOutput = provider === RTC_AGORA
   }
 

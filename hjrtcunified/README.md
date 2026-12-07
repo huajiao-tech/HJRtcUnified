@@ -1,10 +1,14 @@
 # HJRtcUnified 模块接入与 API
 
-本文介绍如何在 HarmonyOS 应用中接入 HJRtcUnified HAR，配置依赖和权限，并通过公开 API 管理会话、音视频及资源释放。项目介绍和 RTCDemo 运行入口见[项目首页](../README.md)。
+本文说明 HJRtcUnified 的依赖配置、鉴权、会话生命周期、媒体控制和资源释放。项目介绍、示例运行及测试命令见[项目首页](../README.md)。
+
+本文档适用于 `1.1.0`，支持 Agora、TRTC 和 ZEGO。`1.0.0` 支持 Agora、TRTC。使用 HAR 时，应采用对应版本的文档和依赖配置，版本记录见 [CHANGELOG](CHANGELOG.md)。
 
 Copyright (c) 2026 huajiao。本模块的自研源码采用 [GNU LGPL v2.1 or later](LICENSE)。随模块提供的第三方组件适用各自的许可，详情见[项目 README](../README.md)的“许可证与第三方组件”。
 
-示例的 import 包名为 `@hj-live/hjrtcunified`。接入时使用与你所依赖源码或 HAR 对应的 API；应用标识、频道、用户 ID 和鉴权凭据均由应用提供。模块同一时间只允许一个活跃 RTC 会话，不负责业务权限判断、签发或运行中刷新凭据，也不自动重试入房或切换厂商。
+公开接口从 `@hj-live/hjrtcunified` 导入。应用提供 Context、频道、用户身份、鉴权凭据和系统权限，并负责业务角色权限。
+
+模块同一时间只允许一个活跃 RTC 会话。厂商由 `provider` 显式选择；当前不提供运行中刷新凭据、自动重试入房或自动切换厂商的能力。
 
 ## 阅读导航
 
@@ -14,39 +18,45 @@ Copyright (c) 2026 huajiao。本模块的自研源码采用 [GNU LGPL v2.1 or la
 | 发送或显示音视频 | 本文第 5～6 节：音频控制、视频输入宿主和画面组件。 |
 | 处理退出与异常 | 本文第 7～8 节：释放、常用 API 和错误处理。 |
 | 从源码构建 HAR | 本文第 9 节：构建命令、输出位置和接入验证。 |
-| 先体验模块功能 | [项目首页的 RTCDemo 运行步骤](../README.md#运行-rtcdemo)。 |
+| 接入 ZEGO 或兼容已有 ZEGO 客户端 | 本文第 10 节：服务端身份、流映射、自定义采集和验证范围。 |
+| 运行示例 | [项目首页的 RTCDemo 运行步骤](../README.md#运行-rtcdemo)。 |
 
 ## 1. 接入前准备
 
-准备好以下内容：
+接入前需要以下环境与配置：
 
 1. 一个 HarmonyOS 应用工程，以及本模块源码或由它构建的 `hjrtcunified.har`。
-2. 厂商 SDK：声网 `4.6.70-rc.1` 和 TRTC `13.5.9128`。从本仓库源码构建模块时，ohpm 会同步两家 SDK；接入已构建 HAR 时，在应用模块中声明对应依赖。
-3. 由你的服务端提供的频道、用户 ID 和鉴权凭据。声网安全模式使用 App ID / Token；仅允许 App ID 加入的声网调试项目可以传空 Token；TRTC 使用 SDKAppID / UserSig。
+2. 所用厂商的 SDK，包名和版本见下表。
+3. 由应用服务端提供的频道、用户 ID 和鉴权凭据。声网安全模式使用 App ID / Token；仅允许 App ID 加入的声网调试项目可以传空 Token；TRTC 使用 SDKAppID / UserSig；ZEGO 使用 AppID / Token，发布者还需服务端分配的流 ID。
 4. 需要发送音频或视频时，由应用声明并动态申请麦克风或摄像头权限。应用还需声明网络权限。
 
-在**直接 import** `@hj-live/hjrtcunified` 的应用或业务模块中配置 `oh-package.json5`。选择源码依赖或本地 HAR，并显式声明厂商 SDK：
+在导入 `@hj-live/hjrtcunified` 的应用或业务模块中配置 `oh-package.json5`，选择源码或本地 HAR 依赖，并声明使用的厂商 SDK：
 
 - **源码依赖**：本仓库将模块放在根目录 `hjrtcunified/`，示例应用位于 `examples/rtcdemo/`，声明 `"@hj-live/hjrtcunified": "file:../../hjrtcunified"`。其他工程按应用模块的位置调整相对路径。
 - **HAR 依赖**：按[第 9 节](#9-从源码构建与验证)构建模块，将 `hjrtcunified.har` 放在应用工程的 `libs/`，应用模块位于 `entry/` 时，使用下面的配置。
 
-下面以应用模块位于 `entry/` 为例，展示本地 HAR 依赖配置：
+应用声明 HJRtcUnified 和实际使用的厂商 SDK。下面以应用模块位于 `entry/`、仅使用声网为例：
 
 ```json5
 {
   "dependencies": {
     "@hj-live/hjrtcunified": "file:../libs/hjrtcunified.har",
-    "@shengwang/rtc-full": "4.6.70-rc.1",
-    "@tencentcloud/liteavsdk_professional": "13.5.9128"
+    "@shengwang/rtc-full": "4.6.70-rc.1"
   }
 }
 ```
 
-上述配置同时声明两家厂商 SDK。创建会话时，通过 `provider` 选择声网或 TRTC。
+仅使用 TRTC 或 ZEGO 时，将声网依赖替换为下表对应项；使用多家厂商时，添加各自的 SDK 依赖。会话的 `provider` 须与所用 SDK 一致。
 
-从本仓库源码构建 HAR 时，ohpm 会同步两家厂商 SDK。源码依赖和二进制 HAR 依赖使用同一个包名，应用按所选方式配置实际路径。当前声网 `4.6.70-rc.1` 是预发布版本。同步依赖后构建应用。
+| 厂商 | SDK 包名 | 版本 | `provider` |
+| --- | --- | --- | --- |
+| 声网 Agora | `@shengwang/rtc-full` | `4.6.70-rc.1` | `RTC_AGORA` |
+| 腾讯 TRTC | `@tencentcloud/liteavsdk_professional` | `13.5.9128` | `RTC_TRTC` |
+| 即构 ZEGO | `@zego/zego-express-engine` | `3.25.2` | `RTC_ZEGO` |
 
-统一 HAR 的包声明包含声网桥、TRTC 视频帧桥和 CameraKit 输入桥三份原生库；即使不使用 CameraKit 类，其原生库仍随该 HAR 构建。原生桥支持 `arm64-v8a`。
+源码构建需先在 `hjrtcunified/` 中同步 `devDependencies` 中的三家 SDK，供适配器和原生桥编译使用。应用的普通 `file:` 依赖不会自动安装这些开发依赖。接入已构建的字节码 HAR 时，应用无需编译适配器源码，只需声明实际使用的 SDK。声网 SDK `4.6.70-rc.1` 为预发布版本。
+
+HAR 包含 Agora 桥、通用视频帧桥、CameraKit 输入桥和 ZEGO 发送桥，目标架构为 `arm64-v8a`。厂商专用桥按对应适配器装载；CameraKit 输入实现可按需使用，其原生库随 HAR 构建。
 
 在应用模块的 `module.json5` 中按功能声明权限。下面是权限项示意，`reason` 所用字符串须由应用在资源中定义，`usedScene.abilities` 填实际使用 RTC 的 Ability：
 
@@ -88,36 +98,45 @@ manager.requestPermissionsFromUser(context, ['ohos.permission.MICROPHONE'],
   })
 ```
 
-上例只演示权限时序。接收端不采集本地音视频时，可以先按你的产品需要处理授权，再创建接收会话。应用退到后台后是否继续采集、是否申请后台运行能力，也由应用按实际场景决定。
+示例仅说明权限申请时序。后台采集和后台运行能力由应用按产品场景管理。
 
-正式鉴权数据应由服务端为**本次最终用户和频道**下发。接入前确认 Token/UserSig 有效、用户 ID 与服务端签发的身份一致；声网仅 App ID 鉴权只用于控制台明确允许的调试项目。当前 HAR 没有运行中更新凭据的方法，过期后由应用重新取凭据并安排退出、重新入房。
+生产环境的鉴权凭据由服务端签发，并与用户、频道及所需权限保持匹配。Agora 仅 App ID 鉴权限控制台允许的调试项目。凭据过期后，应用获取新凭据并安排退出、重新入房。
 
-## 2. 认识入房参数
+## 2. 入房参数
 
 | 参数 | 含义 |
 | --- | --- |
-| `provider` | `RTC_AGORA`（值为 `'a'`）使用声网；`RTC_TRTC`（值为 `'t'`）使用 TRTC。HAR 不会自动切换厂商。 |
+| `provider` | `RTC_AGORA`（`'a'`）、`RTC_TRTC`（`'t'`）或 `RTC_ZEGO`（`'z'`）。HAR 不会自动切换厂商。 |
 | `credential` | 所选厂商的鉴权数据，`credential.provider` 须与 `provider` 相同。 |
 | `channelId` | 厂商侧频道标识。TRTC 将它作为**字符串房间号**使用。 |
-| `userId` | 本端用户身份。声网要求数值范围 1～4294967295 的整数身份字符串；TRTC 要与 UserSig 签发身份一致。 |
+| `userId` | 本端用户身份。Agora 使用 1～4294967295 的整数身份字符串；TRTC、ZEGO 使用与凭据匹配的字符串用户 ID。 |
 | `role` | `'audience'` 只接收；`'broadcaster'` 可发布音视频。 |
 | `mediaMode` | `'audio'` 或 `'video'`，决定本次入房的初始媒体路径。 |
-| `localAudioEnabled` | 入房时是否开启自己的麦克风。接收声音不需要开本地麦克风。 |
-| `localVideoEnabled` | 入房时是否发送自己的视频；为 `true` 时 `mediaMode` 必须为 `'video'`。 |
+| `localAudioEnabled` | 入房时是否开启本地麦克风，接收远端声音无需开启。 |
+| `localVideoEnabled` | 入房时是否发送本地视频；为 `true` 时 `mediaMode` 必须为 `'video'`。 |
 | `remoteAudioPlaybackMuted?` | 可选；入房时是否先静音本机接收的所有远端声音。 |
-| `videoProfile?` | 可选的视频宽、高、帧率、码率；TRTC 入房时发送视频必须提供。 |
+| `videoProfile?` | 视频宽、高、帧率和码率。TRTC 入房时发布视频必须提供；ZEGO 可由此项或 `defaultVideoProfile` 提供。 |
+| `publishStreamId?` | ZEGO 发布流 ID；发布者必填，计划由观众切换发布者时也需在准备阶段提供。 |
 
-`mediaMode: 'audio'` 与 `localAudioEnabled: true` 可以同时使用：表示以音频方式入房并发送自己的声音。`mediaMode` 没有运行中修改接口；入房后开关本地音视频使用会话控制方法。
+`mediaMode: 'audio'` 与 `localAudioEnabled: true` 可以同时使用：表示以音频方式入房并发送本地声音。`mediaMode` 没有运行中修改接口；入房后开关本地音视频使用会话控制方法。
 
-TRTC 还需要在 `credential` 中提供 `sdkAppId: number`、`userSig: string` 和场景 `TRTC_LIVE`（值为 `'live'`）或 `TRTC_VOICE_CHAT_ROOM`（值为 `'voice-chat-room'`）；可选的 `privateMapKey` 只在服务端启用相应权限时传入。声网 `credential` 则需要 `appId: string` 和 `token: string`。一个请求中的 `provider` 与 `credential.provider` 必须相同。请求是一次入房的输入，入房后不要修改原对象并期望 SDK 自动更新。
+各厂商的凭据字段如下，`credential.provider` 必须与请求的 `provider` 一致：
+
+| 厂商 | 必填凭据 | 可选配置 |
+| --- | --- | --- |
+| Agora | `appId: string`、`token: string`。 | 允许仅 App ID 鉴权的调试项目可传空 Token。 |
+| TRTC | `sdkAppId: number`、`userSig: string`、`scene`。 | `privateMapKey` 用于服务端启用的高级权限。 |
+| ZEGO | `appId: number`、`token: string`。 | 发布身份通过请求的 `publishStreamId` 指定。 |
+
+TRTC 的 `scene` 支持 `TRTC_LIVE` 和 `TRTC_VOICE_CHAT_ROOM`，须与同房间客户端一致。请求对象仅作为入房输入，入房后通过会话控制方法修改媒体状态。
 
 ## 3. 创建会话并监听事件
 
-在页面或通话控制器中持有一个 `RtcSession`。先订阅事件，再提交入房；下面的 `context` 由你的应用提供：
+在页面或通话控制器中持有一个 `RtcSession`。先订阅事件，再提交入房；示例中的 `context` 由应用提供：
 
 ```typescript
 import {
-  RTC_AGORA, RTC_TRTC, TRTC_LIVE,
+  RTC_AGORA, RTC_TRTC, RTC_ZEGO, TRTC_LIVE,
   RtcClient, RtcEvent, RtcEventCallbackListener, RtcJoinRequest
 } from '@hj-live/hjrtcunified'
 
@@ -139,9 +158,9 @@ const subscription = session.subscribe(new RtcEventCallbackListener((event: RtcE
 
 ## 4. 加入频道
 
-### 声网示例
+### Agora 示例
 
-以下请求以观众身份接收音频，示例使用安全模式。App ID、Token、频道和 UID 应由你的服务端提供，不能直接照抄厂商示例中的 `uid=0`；仅允许 App ID 加入的声网调试项目可以把 `token` 设为空字符串：
+以下请求以观众身份接收音频，示例使用安全模式。App ID、Token、频道和 UID 由应用服务端提供；本模块要求有效的非零 UID；仅允许 App ID 加入的声网调试项目可以把 `token` 设为空字符串：
 
 ```typescript
 const request: RtcJoinRequest = {
@@ -173,12 +192,29 @@ const result = await session.joinConfirmed(request)
 if (!result.ok) { /* 查看 result.error?.code */ }
 ```
 
-`joinConfirmed()` 等到厂商确认入房后才返回 `ok: true`。如果需要在**提交入房调用后**继续执行其他操作，可改用 `await session.submitJoin(request)`；`submitted: true` 只表示提交成功，仍须等待 `joined` 或 `join-failed` 事件。没有入房结果时，会话约 30 秒后按失败处理。
+### ZEGO 示例
 
-以下两种方式**选一种**，不要先调用 `submitJoin()`，再对同一轮调用 `joinConfirmed()`：
+接收端使用 AppID / Token 入房。仅以观众身份接收时，无需提供本端推流 ID；发布和业务流映射见[第 10 节](#10-zego-接入)。
 
 ```typescript
-// 方式 A：等到真正入房（上面的两个厂商示例采用这种方式）。
+const request: RtcJoinRequest = {
+  provider: RTC_ZEGO,
+  credential: { provider: RTC_ZEGO, appId, token },
+  channelId, userId,
+  role: 'audience', mediaMode: 'audio',
+  localAudioEnabled: false, localVideoEnabled: false
+}
+
+const result = await session.joinConfirmed(request)
+if (!result.ok) { /* 处理 result.error?.code */ }
+```
+
+`joinConfirmed()` 等到厂商确认入房后才返回 `ok: true`。如果需要在**提交入房调用后**继续执行其他操作，可改用 `await session.submitJoin(request)`；`submitted: true` 只表示提交成功，仍须等待 `joined` 或 `join-failed` 事件。没有入房结果时，会话约 30 秒后按失败处理。
+
+每轮入房使用以下任一方式，避免对同一轮重复提交：
+
+```typescript
+// 方式 A：等待入房确认（以上三个厂商示例采用此方式）。
 const confirmed = await session.joinConfirmed(request)
 if (confirmed.ok) { /* 此时可以执行需要已入房的操作 */ }
 
@@ -187,11 +223,13 @@ if (confirmed.ok) { /* 此时可以执行需要已入房的操作 */ }
 // if (!submitted.submitted) { /* 处理 submitted.error?.code */ }
 ```
 
-如果要预先初始化，先 `const prepared = await session.prepare(request)` 并检查 `prepared.ok`，然后再提交。提交请求要与准备阶段保持相同的 `provider`、`channelId` 和 `userId`；声网的 `appId`、TRTC 的 `sdkAppId` 与 `scene` 也不能变。声网 Token、TRTC UserSig 或可选的 `privateMapKey` 可以在准备成功后更新，再放入提交请求；身份或固定配置变化则应先退出这轮会话，再重新准备。一次会话未完成入房或清理时，新的请求可能返回 `busy`。入房后没有运行中刷新 Token/UserSig 的统一接口。
+预初始化时先调用 `prepare(request)` 并检查 `ok`，随后提交入房。两阶段的 `provider`、`channelId` 和 `userId` 必须一致；Agora 的 `appId`、TRTC 的 `sdkAppId` / `scene`、ZEGO 的 `appId` / `publishStreamId` 及已准备的视频配置须保持兼容。
 
-### 可直接套用的语音会话流程
+Token、UserSig 或 TRTC 的 `privateMapKey` 可在提交前更新。身份或固定配置变化时，先退出当前准备周期再重新创建引擎。准备、入房或清理期间的并发请求可能返回 `busy`。
 
-下面将创建、监听、入房、开关麦克风和释放放在同一个控制器里。调用方提供 HarmonyOS `Context`、服务端下发的 `RtcJoinRequest`，并在离开页面或结束通话时调用 `close()`。请求可选声网或 TRTC；要发送自己的声音，先取得麦克风权限，再以 `role: 'broadcaster'`、`localAudioEnabled: true` 入房。
+### 语音会话控制器示例
+
+下面将创建、监听、入房、开关麦克风和释放放在同一个控制器里。调用方提供 HarmonyOS `Context`、服务端下发的 `RtcJoinRequest`，并在离开页面或结束通话时调用 `close()`。请求支持声网、TRTC 或 ZEGO；发送本地音频前需取得麦克风权限，再以 `role: 'broadcaster'`、`localAudioEnabled: true` 入房。
 
 ```typescript
 import {
@@ -251,18 +289,18 @@ if (!joined.ok) {
 
 ## 5. 发布和接收音频
 
-入房时就要发送声音，可将请求设置为 `role: 'broadcaster'`、`mediaMode: 'audio'`、`localAudioEnabled: true`、`localVideoEnabled: false`。TRTC 观众不能开启本地音频。入房后可调用：
+入房时就要发送声音，可将请求设置为 `role: 'broadcaster'`、`mediaMode: 'audio'`、`localAudioEnabled: true`、`localVideoEnabled: false`。TRTC 和 ZEGO 观众需先切换为发布者，才能开启本地采集。入房后可调用：
 
 ```typescript
-const mic = session.setLocalAudioEnabled(true)  // 开启自己的麦克风
+const mic = session.setLocalAudioEnabled(true)  // 开启本地麦克风
 if (!mic.ok) { /* 处理 mic.error?.code */ }
-const muted = session.setLocalAudioEnabled(false) // 关闭自己的麦克风
+const muted = session.setLocalAudioEnabled(false) // 关闭本地麦克风
 if (!muted.ok) { /* 处理 muted.error?.code */ }
 ```
 
-这些控制方法要求会话已处于 `joined`；应用仍需取得系统麦克风权限。若要从观众改为发布者，先调用 `session.setRole('broadcaster')` 并检查返回值。TRTC 角色切换是异步的：`role-changed` 表示已确认，失败通过 `error` 事件的 `role-change-failed` 错误码报告。使用 TRTC 高级权限时，可把服务端最新的 `privateMapKey` 作为 `setRole` 第二个参数。
+这些控制方法要求会话已处于 `joined`；应用仍需取得系统麦克风权限。若要从观众改为发布者，先调用 `session.setRole('broadcaster')` 并检查返回值。TRTC 和 ZEGO 的角色切换为异步操作：`role-changed` 表示已确认，失败通过 `error` 事件的 `role-change-failed` 错误码报告。使用 TRTC 高级权限时，可把服务端最新的 `privateMapKey` 作为 `setRole` 第二个参数。
 
-对 TRTC，`setRole('broadcaster')` 返回 `ok: true` 表示切换请求已提交。此时可以设置 `setLocalAudioEnabled(true)` 的开麦意图；adapter 在角色切换成功后才实际开启麦克风。切回观众前先 `setLocalAudioEnabled(false)`，再 `setRole('audience')`。如果角色原本已经是目标值，`setRole()` 会直接返回成功，不会再产生一次 `role-changed` 事件；应用要结合自己记录的目标角色处理。
+对 TRTC，`setRole('broadcaster')` 返回 `ok: true` 表示切换请求已提交。此时可以设置 `setLocalAudioEnabled(true)` 的开麦意图；适配器在角色切换成功后才实际开启麦克风。切回观众前先 `setLocalAudioEnabled(false)`，再 `setRole('audience')`。如果角色原本已经是目标值，`setRole()` 会直接返回成功，不会再产生一次 `role-changed` 事件；应用需结合已保存的目标角色处理。
 
 远端音频由会话接收。只在本机静音某个远端用户，可调用 `session.setRemoteAudioPlaybackMuted(true, userId)`；传 `false` 恢复，省略 `userId` 控制全部远端。这不会关闭对方的麦克风。
 
@@ -270,9 +308,9 @@ if (!muted.ok) { /* 处理 muted.error?.code */ }
 
 ### 6.1 提供本地视频输入
 
-发送本地视频时，宿主需要向会话提供一个 `RtcVideoInputHost`：可以使用下方的内置 CameraKit 实现，也可以自行实现接口，将现有相机或其他采集源处理后的帧送到 HAR 指定的 Surface。HAR 负责把输入交给所选厂商 SDK。仅接收远端视频时不需要提供视频输入宿主。
+发送本地视频需要提供 `RtcVideoInputHost`，由宿主将采集或处理后的画面写入指定 Surface。可使用内置 CameraKit 实现，也可接入现有采集管线。仅接收远端视频时不需要采集宿主。
 
-没有现成采集器时，可以使用 HAR 附带的 `CameraKitVideoInputHost`。它负责启动前置 CameraKit 预览、处理声网输入画面的方向与镜像，并将帧写入 RTC Surface；TRTC 路径将 CameraKit Surface 写入自定义帧桥，不额外翻转输入帧。已有视频采集管线的应用仍可自行实现 `RtcVideoInputHost`，无需改用 CameraKit。宿主仍须申请相机权限、处理启动失败，并在 `setLocalVideoEnabled(false)` 前等待异步停采集。
+`CameraKitVideoInputHost` 提供前置摄像头采集及 Surface 输出。Agora 路径处理输入画面的方向与镜像，TRTC 和 ZEGO 使用通用自定义帧桥。应用负责相机权限、启动失败处理，以及关闭视频前的异步停采集。
 
 ```typescript
 import {
@@ -292,11 +330,13 @@ const cameraSession = RtcClient.createSession({
 // 入房和开摄像头前由应用申请 CAMERA 权限。
 ```
 
-该 CameraKit 示例与第 6.2～6.3 节使用同一个 `cameraHost` / `cameraSession`，厂商均为 TRTC。应用需持有这些对象，并在入房前订阅会话事件，处理运行中的 `video-input-failed` 等错误。下方自定义采集器是另一种输入方案，按实际需求选择一种；不要将两种方案的会话或停止方法混用。
+第 6.2～6.3 节沿用此 TRTC `cameraHost` / `cameraSession`。应用需持有这些对象并订阅异步错误。下方自定义采集器为独立方案，其会话和停止流程应与内置 CameraKit 方案分别管理。
 
-`CameraKitVideoInputHost` 在构造时固定使用指定厂商；切换厂商时，应在旧会话释放后创建新实例。`joinConfirmed()` 只确认已入房，不能证明相机已经出帧；开启本地视频后还应 `await cameraHost.waitUntilReady()`，并处理其失败结果。手动关闭本地视频时，先 `await cameraHost.prepareForSurfaceDetach()` 停止采集，再检查 `session.setLocalVideoEnabled(false)` 的结果；退出或释放会话时，HAR 会等待该宿主的停采集方法。其错误回调还会报告 `camera-output-failed`，表示声网相机转发线程在运行中停止。收到该错误后先停止相机，再关闭本地视频或释放会话；若停止失败，保留会话并重试释放。
+`CameraKitVideoInputHost` 的厂商在构造时确定。开启视频后通过 `waitUntilReady()` 等待采集就绪，入房确认不代表摄像头已输出帧。关闭视频时先等待 `prepareForSurfaceDetach()`，再调用 `setLocalVideoEnabled(false)`；退出或释放由会话协调此顺序。
 
-如果应用已经有能向 Surface 输出画面的采集器，可以用下面的适配器接入。`VideoSurfaceProducer` 代表应用自己实现的采集与输出对象；它的 `attachOutput()` 必须真正开始向收到的 `surfaceId` 写入帧，`detachOutput()` 必须停止并解绑该输出。它不是 HAR 提供的类。
+`camera-output-failed` 表示 Agora 相机转发线程停止。发生输入错误时，应用先停止相机，再关闭视频或释放会话；停止失败时保留资源并重试清理。
+
+如果应用已经有能向 Surface 输出画面的采集器，可以用下面的适配器接入。`VideoSurfaceProducer` 表示应用实现的采集与输出对象；`attachOutput()` 负责向指定的 `surfaceId` 写入视频帧，`detachOutput()` 必须停止并解绑该输出。它不是 HAR 提供的类。
 
 ```typescript
 import { RtcClient, RtcVideoInputHost } from '@hj-live/hjrtcunified'
@@ -329,9 +369,11 @@ const videoSession = RtcClient.createSession({
 })
 ```
 
-上例中的 `producer` 需要由应用创建并持有，例如将 CameraKit 或现有视频处理管线的输出连到指定 Surface。**只复制适配器代码、没有真实的 `producer`，不会产生视频帧。**宿主负责相机权限、采集、预览和画面处理。TRTC 的视频参数需要正偶数宽高（均不超过 1920）和不超过 60 的正整数帧率。
+`producer` 由应用创建并持有，负责将实际采集管线连接到指定 Surface。示例适配器本身不生成视频帧。TRTC、ZEGO 的输入宽高须为不超过 1920 的正偶数，帧率须为不超过 60 的正整数。
 
-`updateInputSurface(..., true)` 可能在**入房确认之前**调用，采集管线应能按收到的 Surface ID 连接输出。停止视频或退出时，HAR 会调用 `updateInputSurface(..., false)`。如果采集停止需要异步操作，实现可选的 `prepareForSurfaceDetach(): Promise<void>`：HAR 在入房失败、离房和释放会话时会先等待它，再同步解绑 Surface。直接调用 `setLocalVideoEnabled(false)` 前，宿主仍须自行等待采集停止。接口未规定特定相机库，接入方可以使用自己的采集实现。停止或解绑失败应抛出 `Error`，不要悄悄忽略，否则 HAR 无法判断清理失败。首次验证时确认采集器实际向该 Surface 写入了帧，再在远端设备检查画面。
+`updateInputSurface(..., true)` 可能在入房确认前调用，宿主需据此连接输出。关闭视频或退出时，模块调用 `updateInputSurface(..., false)` 解绑。
+
+异步采集宿主应实现 `prepareForSurfaceDetach(): Promise<void>`，会话在入房失败、离房和释放时先等待停采集，再解绑 Surface。直接调用 `setLocalVideoEnabled(false)` 前，应用仍需自行等待停采集。停止或解绑失败时抛出 `Error`，模块会保留资源归属并报告失败。
 
 ### 6.2 入房时发布视频
 
@@ -362,13 +404,15 @@ if (!joined.ok) {
 }
 ```
 
-上述 `release()` 失败会向调用方抛出异常；应用应捕获异常、保留原对象并重试释放，见第 7 节。使用自定义采集器时，将创建会话时的 `videoInputHost` 换成自己的实现，并采用该实现的就绪检测方式。
+上述 `release()` 失败会向调用方抛出异常；应用应捕获异常、保留原对象并重试释放，见第 7 节。使用自定义采集器时，将创建会话时的 `videoInputHost` 换成应用实现，并采用对应的就绪检测方式。
 
-声网沿用相同的会话方法，将请求和 `CameraKitVideoInputHost` 构造参数一并改为 `RTC_AGORA`，使用 App ID / Token 凭据；需要镜像本地预览时设置 `localPreviewMirrored: true`。两家都需要 `videoInputHost` 才能发送本地视频。
+Agora 使用相同的控制流程，将请求和 CameraKit 构造参数改为 `RTC_AGORA`，提供 App ID / Token 凭据；可通过 `localPreviewMirrored: true` 镜像本地预览。ZEGO 使用 `RTC_ZEGO` 和对应凭据，发布身份见第 10 节。三家厂商发送本地视频均需提供 `videoInputHost`。
 
 ### 6.3 入房后开关视频
 
-在音频方式入房后，仍可在**同一个已入房会话**中调用 `session.setLocalVideoEnabled(true)` 开始发送视频，传 `false` 停止。前提是创建会话时已经提供 `videoInputHost`，当前角色允许发布，宿主采集已准备好；TRTC 还须在创建会话时提供 `defaultVideoProfile`。计划在 TRTC 会话中使用视频时，入房场景选择 `TRTC_LIVE`，并与同房客户端保持一致。两家厂商都需监听 `error.code === 'video-input-failed'`；声网预览启动被拒绝时也会报告该事件。收到视频输入失败后，先等待宿主停止异步采集，再调用 `setLocalVideoEnabled(false)` 解绑输入 Surface；若停止或解绑失败，退出并重试释放会话。
+已入房会话通过 `setLocalVideoEnabled(true)` 开始发送视频，传 `false` 停止。应用需在创建会话时提供 `videoInputHost`，确保角色允许发布；TRTC、ZEGO 音频入房后再启用视频时，还需提前提供 `defaultVideoProfile`。TRTC 视频会话使用与同房客户端一致的 `TRTC_LIVE` 场景。
+
+应用需监听 `video-input-failed`，该错误可能在同步控制方法返回后发生。处理失败时先等待宿主停采集，再关闭视频并解绑 Surface；停止或解绑失败则保留会话并重试释放。
 
 以下是两个独立的按钮处理片段，均沿用第 6.1 节的 CameraKit 会话，并放在应用的异步方法中。会话须已以主播身份入房，且已取得相机权限；如果入房时不发视频，将请求中的 `localVideoEnabled` 设为 `false`。
 
@@ -414,13 +458,15 @@ RtcRemoteVideo({ binding: binding, viewId: 'remote-view-1', userId: remoteUserId
 
 `RtcLocalVideo` 可显示已有的本地画面；它本身不会启动摄像头。纯语音应用可跳过整个视频章节。
 
-`viewId` 应对应一个稳定且唯一的画面窗口，`userId` 是要显示的远端用户。`RtcRemoteVideo` 会处理窗口加载与 `joined` 回调先后顺序，并在组件退出时解绑；业务仍需决定要显示哪个用户。`remote-user-joined` 只表明远端用户进入 RTC，**不保证**该用户已经开始发送视频。远端关闭主路视频时会收到 `remote-video-available` 且 `event.available === false`；宿主可卸载 `RtcRemoteVideo` 并显示占位背景，恢复发布后再挂载。若不用组件而手动调用 `bindRemoteVideo(viewId, userId)`，须在窗口已加载且会话 `joined` 后调用，并在窗口销毁前 `unbindRemoteVideo()`。
+`viewId` 标识稳定且唯一的渲染窗口，`userId` 指定显示的远端用户。组件在窗口加载和入房确认后绑定，并在销毁时解绑。`remote-user-joined` 仅表示用户入房，视频可用性通过 `remote-video-available` 判断。
+
+视频不可用时可卸载组件并显示占位内容，恢复后重新挂载。手动渲染时，在窗口已加载且会话为 `joined` 后调用 `bindRemoteVideo()`，并在窗口销毁前调用 `unbindRemoteVideo()`。
 
 需要镜子效果时，可传 `RtcRemoteVideo({ ..., mirror: true })`；默认 `false`。该属性只翻转当前设备的远端显示窗口，不修改发送或录制的画面。`RtcSessionOptions.localPreviewMirrored` 同样只影响本地预览，默认 `false`。
 
 ## 7. 退出和释放
 
-离开当前频道调用 `await session.leave()`，成功后会话对象可再次用于新一轮入房；完全结束时调用 `await session.release()`，成功后该对象不能再使用。若宿主采集停止是异步的，通过 `prepareForSurfaceDetach()` 让 HAR 在解绑 Surface 前等待停采集；然后等待 HAR 完成会话释放。退出时捕获释放异常；失败时保留原会话并重试清理。同一时间不要创建另一个活跃 RTC 会话。
+离开当前频道调用 `await session.leave()`，成功后会话对象可再次用于新一轮入房；完全结束时调用 `await session.release()`，成功后该对象不能再使用。若宿主采集停止是异步的，通过 `prepareForSurfaceDetach()` 让 HAR 在解绑 Surface 前等待停采集；然后等待 HAR 完成会话释放。退出时捕获释放异常；失败时保留原会话并重试清理。当前会话完成清理后，才能创建其他活跃 RTC 会话。
 
 | 操作 | 完成后 | 适用情况 |
 | --- | --- | --- |
@@ -439,7 +485,7 @@ try {
 }
 ```
 
-`join-failed` 后 HAR 会发起本轮资源清理；如果马上开始下一轮，新的请求会等待正在进行的清理。清理失败时状态为 `failed`，并收到 `error.code === 'release-failed'`；此时须对原对象显式重试 `leave()` 或 `release()`。TRTC 已提交入房时，adapter 会等待 `onExitRoom` 后再销毁实例。会话被释放后，监听器和画面绑定也不能再用于新会话。
+`join-failed` 后 HAR 会发起本轮资源清理；如果马上开始下一轮，新的请求会等待正在进行的清理。清理失败时状态为 `failed`，并收到 `error.code === 'release-failed'`；此时须对原对象显式重试 `leave()` 或 `release()`。TRTC 已提交入房时，适配器会等待 `onExitRoom` 后再销毁实例。会话被释放后，监听器和画面绑定也不能再用于新会话。
 
 `subscription.dispose()` 只取消事件监听，不会退出频道。可以在页面不再需要事件时调用；通话结束时还须执行 `leave()` 或 `release()`。
 
@@ -448,56 +494,57 @@ try {
 | API | 用途 |
 | --- | --- |
 | `getState()` / `currentChannelId()` | 查看会话状态和当前频道。 |
-| `supports(capability)` | 查看当前 adapter 的能力；`prepare()` 前返回 `false` 不代表厂商永久不支持。 |
+| `supports(capability)` | 查看当前适配器的能力；`prepare()` 前返回 `false` 不代表厂商永久不支持。 |
 | `subscribe(listener)` | 监听 `joined`、`join-failed`、`left`、远端用户进出、角色及错误事件。 |
 | `RtcRemoteVideo` / `RtcLocalVideo` | 显示远端或已有本地画面。 |
 | `setRemoteAudioSubscription(userIds?)` | 指定允许接收的远端用户；省略参数恢复普通订阅。 |
 | `subscribeAudioLevels(callback)` | 订阅当前频道的音量采样；不用时取消订阅。 |
 | `subscribeSpectrum()` / `spectrumNow()` | 按需获取音频频谱；订阅须在入房后进行。 |
-| `RtcSessionOptions.audioFrameSink` | 按需接收 PCM 帧；无此需求可省略。 |
+| `RtcSessionOptions.audioFrameSink` | 按需接收本地采集 PCM 帧。 |
+| `setRemoteStreams(streams?)` | ZEGO 远端主流映射；其他厂商返回 `unsupported-capability`。 |
 
-### 8.1 事件如何使用
+### 8.1 会话事件
 
-| `RtcEvent.type` | 应用应怎样理解 |
+| `RtcEvent.type` | 语义 |
 | --- | --- |
-| `joined` | 本轮 RTC 已真正入房；可进行角色、音视频和远端播放控制。 |
+| `joined` | SDK 已确认本轮入房，可执行角色、媒体及远端播放控制。 |
 | `join-failed` | 本轮入房失败；查看 `event.error?.code`，HAR 会开始清理。 |
 | `left` | 本轮 `leave()` 或厂商主动退房的清理已完成；不代表 `release()` 会另发一次 `left`。 |
 | `remote-user-joined` / `remote-user-left` | `event.userId` 指远端 RTC 用户；是否有音视频轨道由应用界面另行判断。 |
-| `remote-video-available` | `event.userId` 是远端用户，`event.available` 表示主路视频是否正在发布；关闭时应隐藏旧画面，恢复时重新绑定。 |
-| `role-changed` | TRTC 切角色已确认；目标角色在 `event.role`。 |
+| `remote-video-available` | 远端主路视频的可用状态。不可用时隐藏旧画面，恢复后重新绑定；不表示当前窗口已完成渲染。 |
+| `role-changed` | TRTC 或 ZEGO 切角色已确认；目标角色在 `event.role`。 |
 | `connection-state` | `event.state` 是连接状态，如 `disconnected`、`reconnecting`、`connected`；它不是会话入房状态。 |
 | `data-message` | `event.payload` 是收到的原始字节；具体消息协议由应用解析。 |
 | `error` | 查看 `event.error?.code`；异步角色、音视频输入和清理失败都可能在这里报告。 |
 
-事件的 `sessionId` 标识一次准备/入房周期，可用于忽略上一轮迟到的业务处理；它不是频道号。当前公开接口提供 `data-message` 接收事件，没有统一的数据消息发送方法。已入房后的致命错误是否退出，由应用决定；不要仅凭之前收到过 `joined` 就假设连接仍然健康。
+事件的 `sessionId` 标识一次准备/入房周期，可用于忽略上一轮迟到的业务处理；它不是频道号。当前公开接口提供 `data-message` 接收事件，没有统一的数据消息发送方法。已入房后的致命错误是否退出，由应用决定；应用应持续监听连接和错误事件，`joined` 只表示本轮入房已确认。
 
-### 8.2 常见错误怎么处理
+### 8.2 错误处理
 
-| 错误码 | 先检查什么 |
+| 错误码 | 排查方向 |
 | --- | --- |
 | `invalid-request` | 厂商与凭据是否配对，UID、频道、角色及布尔开关是否有效。 |
-| `unsupported-provider` | `provider` 是否为当前支持的 `'a'` 或 `'t'`。 |
+| `unsupported-provider` | `provider` 是否为当前支持的 `'a'`、`'t'` 或 `'z'`。 |
 | `sdk-not-installed` / `provider-load-failed` | 宿主是否安装了所选厂商 SDK、包名是否正确、设备能否装载。只有明确识别为缺包时才报告前者。 |
 | `unsupported-capability` | 是否具备发布角色、视频输入宿主、TRTC 视频参数。 |
 | `busy` | 当前会话是否正在准备、入房、退房，或旧会话尚未完成释放。 |
 | `init-failed` / `join-failed` | 初始化和鉴权、频道、网络；失败后等资源清理完成再试。 |
 | `connection-failed` | 网络与厂商连接状态；可能在入房超时或连接故障时出现。 |
 | `audio-input-failed` / `video-input-failed` | 系统权限、宿主采集输入和异步视频桥状态。 |
-| `role-change-failed` | TRTC 异步切角色失败，按应用当前目标角色恢复或退出。 |
-| `render-failed` / `operation-failed` | 画面窗口/用户 ID，或 SDK 拒绝控制操作。 |
+| `role-change-failed` | 异步切角色失败；ZEGO 此时暂停发布，需要退出并重新入房。 |
+| `render-failed` / `operation-failed` | 渲染窗口、用户 ID 和 SDK 控制操作的返回结果。 |
 | `release-failed` | 原会话仍持有资源；保留对象，重试 `leave()` 或 `release()`。 |
 
-`RtcResult.error?.retryable` 只是提示；HAR 不自动刷新凭据、重试入房或切换厂商。控制方法通常同步返回 `RtcResult`，要检查 `ok`；TRTC 的角色切换、视频输入仍可能在返回后通过 `error` 事件报告失败。
+`RtcResult.error?.retryable` 只是提示；HAR 不自动刷新凭据、重试入房或切换厂商。控制方法通常同步返回 `RtcResult`，要检查 `ok`；TRTC 和 ZEGO 的角色切换、视频输入仍可能在返回后通过 `error` 事件报告失败。
 
 ### 8.3 按需功能
 
-- **能力查询**：`supports('video-send')` 等只反映当前已准备 adapter 与会话选项；`prepare()` 前返回 `false` 不代表所选厂商永远不支持。
-- **远端音频订阅**：需要按用户控制收听时，在 `prepare()` 成功后调用 `setRemoteAudioSubscription(userIds)` 并检查 `RtcResult`；可在入房中或已入房时更新。传 `undefined` 恢复普通订阅。声网 UID 使用有效的正整数身份字符串；TRTC 使用其字符串用户 ID。名单只控制本机接收，不会让远端用户离房。
+- **能力查询**：`supports('video-send')` 等只反映当前已准备的适配器与会话选项；`prepare()` 前返回 `false` 不代表所选厂商永远不支持。`supports('pcm-frames')` 取决于有效的 `audioFrameSink`；`shouldCapture()` 返回 `false` 时不启用该能力。
+- **远端音频订阅**：需要按用户控制收听时，在 `prepare()` 成功后调用 `setRemoteAudioSubscription(userIds)` 并检查 `RtcResult`；可在入房中或已入房时更新。传 `undefined` 恢复普通订阅。Agora UID 使用有效的正整数身份字符串；TRTC、ZEGO 使用字符串用户 ID。名单只控制本机接收，不会让远端用户离房。
 - **音量采样**：`subscribeAudioLevels(callback)` 在会话准备完成后可调用；会话真正入房后才向回调交付当前频道的 `RtcAudioLevelSample`。样本包含 `channelId`、`sampledAtEpochMs` 和各用户 `userId`、`level`，音量范围为 0～100。会话尚未准备好时返回 `undefined`；不用时对返回的订阅调用 `dispose()`，退出时 HAR 也会清理订阅。
-- **频谱**：入房后 `subscribeSpectrum(userId, callback)`；未入房或 UID 无效时返回 `undefined`。每个会话当前只保留一项频谱订阅，新订阅替换旧订阅；结束时对返回的订阅调用 `dispose()`。`spectrumNow()` 返回当前值。
-- **PCM 帧**：创建会话时传 `RtcSessionOptions.audioFrameSink`，实现 `onFrame(data, sampleRate, channels)`。当前接收本地采集音频：声网来自录音帧观察者，TRTC 来自本地处理后音频回调，不提供远端用户音频或远端混音。两条路径均请求 16000 Hz、单声道，消费时按回调中的采样率和声道数处理。可用 `shouldCapture()` 决定初始化时是否注册；`onStart()` 表示回调初始化，不保证已经采集到首帧。会话中改变捕获需求要重新入房。
-- **本地视频帧**：`subscribeLocalVideoFrames()` 当前用于 TRTC 本地预览，数据格式为 I420。会话须已入房、正在发送本地视频，并通过 `RtcLocalVideo` 或 `bindLocalVideo()` 绑定本地画面后才会交付帧。声网由 SDK 画布显示本地预览，不通过此订阅交付帧。一般页面优先使用 `RtcLocalVideo`；订阅本身不启动摄像头，不用时调用返回句柄的 `dispose()`。
+- **频谱**：入房后 `subscribeSpectrum(userId, callback)`；未入房或 UID 无效时返回 `undefined`。每个会话当前只保留一项频谱订阅，新订阅替换旧订阅；结束时对返回的订阅调用 `dispose()`。`spectrumNow()` 与当前厂商回调中的时间戳使用相同的时间基准和单位：声网为单调时钟秒数，TRTC 为 UNIX 毫秒，ZEGO 为 UNIX 秒数。计算样本时差时使用 `session.spectrumNow() - timestamp`，并按对应单位处理。音量样本的 `sampledAtEpochMs` 均为 UNIX 毫秒。
+- **PCM 帧**：创建会话时传 `RtcSessionOptions.audioFrameSink`，实现 `onFrame(data, sampleRate, channels)`。当前接收本地采集音频：声网来自录音帧观察者，TRTC 来自本地处理后音频回调，ZEGO 来自采集音频观察者，不提供远端用户音频或远端混音。三家均请求 16000 Hz、单声道，消费时按回调中的采样率和声道数处理。可用 `shouldCapture()` 决定是否需要注册；`onStart()` 表示回调初始化，不保证已经采集到首帧。ZEGO 延迟到本地麦克风开启后才注册观察者。会话中改变捕获需求要重新入房。
+- **本地视频帧**：`subscribeLocalVideoFrames()` 用于 TRTC 和 ZEGO 本地预览，数据格式为 I420。会话须已入房、正在发送本地视频，并通过 `RtcLocalVideo` 或 `bindLocalVideo()` 绑定本地画面后才会交付帧。声网由 SDK 画布显示本地预览，不通过此订阅交付帧。一般页面优先使用 `RtcLocalVideo`；订阅本身不启动摄像头，不用时调用返回句柄的 `dispose()`。
 
 ## 9. 从源码构建与验证
 
@@ -505,7 +552,15 @@ try {
 
 ### 9.1 开发构建
 
-本地联调时显式选择 `debug` 模式：
+使用 DevEco Studio 图形界面构建：
+
+1. 在项目窗口中选中 `hjrtcunified` 模块。
+2. 点击顶部菜单 **构建**。
+3. 选择菜单第一项 **构建 hjrtcunified 模块**。
+
+![在 DevEco Studio 中选中 hjrtcunified 模块并通过构建菜单生成 HAR](../docs/images/build-har-deveco.png)
+
+也可通过命令行构建。本地联调时显式选择 `debug` 模式：
 
 ```powershell
 hvigorw.bat assembleHar -p module=hjrtcunified@default -p product=default -p buildMode=debug --mode module --no-daemon
@@ -534,11 +589,105 @@ hvigorw.bat assembleHar -p module=hjrtcunified@default -p product=default -p bui
 
 ### 9.3 接入验证
 
-将模块接入应用或运行 RTCDemo 后，建议在目标 HarmonyOS 设备上检查：
+接入后按实际使用的厂商在目标设备上验证；共享代码发生变化时覆盖所有受影响厂商：
 
-1. 分别选择声网和 TRTC，验证两种会话的入房与退出。
+1. 验证所选厂商的会话入房与退出。
 2. 用两个身份进入同一厂商频道：发布者能发声，观众能听到；随后关闭、恢复发布者的麦克风。
 3. 使用视频时确认宿主采集的首帧能发出，远端组件显示对应用户，关闭视频后声音仍可继续。
 4. 验证权限拒绝、错误凭据、入房超时、角色切换失败以及退出过程中的资源清理。下一次入房应等待上次清理完成。
 
 厂商 SDK 的工程配置可参考[声网 HarmonyOS 快速开始](https://doc.shengwang.cn/doc/rtc/harmonyos/get-started/quick-start)与[TRTC HarmonyOS 快速接入](https://cloud.tencent.com/document/product/647/130532)。使用 HJRtcUnified 时，应用通过 `@hj-live/hjrtcunified` 的公开接口管理会话。
+
+## 10. ZEGO 接入
+
+ZEGO 使用 `@zego/zego-express-engine` `3.25.2`，通过同一套 `RtcClient` / `RtcSession` API 管理会话。SDK 工程配置见[官方集成文档](https://doc-zh.zego.im/real-time-video-harmonyos-arkts/quick-start/integrating-sdk)。
+
+### 10.1 身份与鉴权
+
+使用 `RTC_ZEGO`，提供数值 `appId` 和服务端签发的 `token`。客户端不配置 AppSign，也不从用户 ID 推导流 ID。
+
+| 参数 | 约束 |
+| --- | --- |
+| `userId` | 1～64 个字母、数字或下划线，与 Token 的签发身份一致。 |
+| `channelId` | 符合适配器校验的 ASCII 房间 ID，与服务端鉴权范围一致。 |
+| `publishStreamId` | 1～256 个字母、数字、下划线或连字符；不同发布者使用不同流 ID。 |
+| `token` | 与 AppID、用户和所需权限匹配；过期后获取新凭据并重新入房。 |
+
+发布者必须提供 `publishStreamId`。观众如需在原会话中切换发布者，也应在 `prepare()` 前提供该字段。与已有客户端互通时，由应用将业务服务端参数映射为统一请求。
+
+### 10.2 业务流映射与入房顺序
+
+默认模式发现同房间发布流。需要指定业务主流时，在 `prepare()` 成功后、提交入房前调用 `setRemoteStreams()`，使订阅身份在开始拉流前生效。
+
+以下参数由应用和服务端提供。示例省略外层事件处理与最终释放，实际应用应按第 3、7 节处理失败和清理。
+
+```typescript
+import { RtcClient, RTC_ZEGO } from '@hj-live/hjrtcunified'
+import type { RtcJoinRequest } from '@hj-live/hjrtcunified'
+
+const session = RtcClient.createSession({ context })
+const request: RtcJoinRequest = {
+  provider: RTC_ZEGO,
+  credential: { provider: RTC_ZEGO, appId, token },
+  channelId,
+  userId,
+  publishStreamId: localStreamId,
+  role: 'broadcaster',
+  mediaMode: 'audio',
+  localAudioEnabled: false,
+  localVideoEnabled: false
+}
+const prepared = await session.prepare(request)
+if (!prepared.ok) throw new Error(prepared.error?.code)
+const mapped = session.setRemoteStreams([
+  { userId: remoteUserId, streamId: remoteStreamId }
+])
+if (!mapped.ok) {
+  await session.release()
+  throw new Error(mapped.error?.code)
+}
+const joined = await session.joinConfirmed(request)
+if (!joined.ok) throw new Error(joined.error?.code)
+```
+
+该方法可在 `ready`、`joining` 或 `joined` 状态调用。参数为最多 20 个用户的完整快照，用户 ID 和流 ID 均须唯一，且不包含本端身份或本端发布流。
+
+| 参数 | 行为 |
+| --- | --- |
+| 未调用或 `undefined` | 使用同房间流发现，按 SDK 发布者用户 ID 关联主流，同用户新增辅助流不覆盖已选主流。 |
+| 映射数组 | 使用指定的用户与主流关系；更新时停止被替换的流，再应用新快照。 |
+| `[]` | 停止所有远端主流的音视频播放。 |
+
+显式映射下，画面、静音、音量、频谱和 SEI 使用映射后的用户 ID；房间成员事件保留 SDK 用户 ID。已知流 ID 的跨房间拉流仍取决于服务端权限。适配器仅使用 RTC 拉流，不推导 CDN 地址。
+
+`setRemoteAudioSubscription([])` 仅限制远端音频，仍允许显示已绑定的视频，与空主流快照含义不同。可通过 `supports('remote-stream-mapping')` 查询此能力，Agora、TRTC 调用返回 `unsupported-capability`。
+
+自动发现可记录超过 20 个发布者，实际同时播放最多 20 路。分配顺序为可见视频窗口、允许接收的音频、后台视频恢复监测；同优先级保留已有流。20 个视频窗口均占用时，新增窗口返回 `render-failed`。
+
+### 10.3 媒体控制与事件
+
+| 场景 | 行为与调用要求 |
+| --- | --- |
+| 观众入房 | 房间登录成功后报告 `joined`，不启动本地麦克风、摄像头或 PCM 观察者。 |
+| 发布者入房 | 等待推流成功后报告 `joined`。 |
+| 角色切换 | `setRole()` 返回成功表示请求已接受，最终结果由 `role-changed` 或 `role-change-failed` 报告。失败后需退出并重新入房。 |
+| 切换观众期间 | 重新开启麦克风或视频返回 `busy`。 |
+| 本地音频 | 开启前取得麦克风权限；设备异常时关闭本地音频并报告 `audio-input-failed`。 |
+| 本地 PCM | 配置 `audioFrameSink` 且本地麦克风开启后订阅采集帧，请求 16000 Hz、单声道，不包含远端音频。 |
+| 视频输入失败 | Surface 创建失败、首帧超时或送帧被拒绝时报告 `video-input-failed`；应用停止采集后关闭视频，清理失败时保留资源重试。 |
+
+发送本地视频需在创建会话时提供 `videoInputHost`，并通过请求的 `videoProfile` 或选项的 `defaultVideoProfile` 提供参数。CameraKit 构造参数使用 `RTC_ZEGO`；计划音频入房后再开启视频时，提前提供默认视频参数。仅接收远端视频无需采集宿主。
+
+自定义视频通过 Surface 转 I420 后由独立发送线程提交，本地预览复用输入帧，远端使用 ZEGO XComponent。视频时间戳转换由适配器处理。SDK 自定义采集说明见[官方文档](https://doc-zh.zego.im/real-time-video-harmonyos-arkts/video/custom-video-capture)。
+
+远端视频可用状态由首帧、媒体中断与恢复、播放状态及设备回调共同更新，发现主流不代表该流含有视频。曾绑定画面的用户在卸载窗口后继续保留视频接收，以监测恢复，因此仍可能消耗视频流量。临时停推保留恢复需求；自动发现模式在用户离房时撤销，显式映射模式在快照移除用户时撤销，退出会话后全部清除。
+
+音量归一化为 0～100，频谱时间戳使用秒，与 `spectrumNow()` 一致。SEI 使用 `UserUnregister` 模式，交付当前选中且已提交播放的主流原始字节，由应用解码。SEI 依赖视频拉流路径，从未请求视频的纯音频订阅不保证接收视频 SEI。
+
+### 10.4 示例与验证范围
+
+RTCDemo 支持填写 ZEGO AppID、Token、发布流 ID 及可选的远端主流映射。测试用户 `1`、`2` 分别保存 Token 和推流 ID，默认流名为 `test_stream_1`、`test_stream_2`。双端用户和发布流 ID 应保持不同，并符合服务端权限。
+
+当前公开范围包括 RTC 音视频、主流映射、角色控制、音量、频谱、本地采集 PCM 和原始 SEI 接收。CDN 转推、L3、混流、KTV 和业务 SEI 解码未提供对应的统一接口。
+
+Node 回归验证适配逻辑，工程构建验证 ArkTS 和原生接口；实际音视频通话仍需在目标设备上验证。建议覆盖双向音视频、流映射更新、断网重连、角色变化、权限拒绝及重复退出。安装示例前需配置有效的本机签名。

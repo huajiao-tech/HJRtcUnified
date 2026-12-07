@@ -1,18 +1,20 @@
 {
   "name": "@hj-live/hjrtcunified",
-  "version": "1.0.0",
-  "description": "Unified RTC sessions, audio and video for HarmonyOS with Agora and TRTC.",
+  "version": "1.1.0",
+  "description": "Unified RTC sessions, audio and video for HarmonyOS with Agora, TRTC and ZEGO.",
   "author": "huajiao",
-  "keywords": ["harmonyos", "rtc", "agora", "trtc", "audio", "video"],
+  "keywords": ["harmonyos", "rtc", "agora", "trtc", "zego", "audio", "video"],
   "license": "LGPL-2.1-or-later",
   "main": "Index.ets",
   "dependencies": {
     "librawdataprocessing.so": "file:./src/main/cpp/rtc_bridge/types/librawdataprocessing",
     "librtc_video_bridge.so": "file:./src/main/cpp/rtc_bridge/types/librtc_video_bridge",
-    "libhj_rtc_camera_input.so": "file:./src/main/cpp/rtc_bridge/types/libhj_rtc_camera_input"
+    "libhj_rtc_camera_input.so": "file:./src/main/cpp/rtc_bridge/types/libhj_rtc_camera_input",
+    "libhj_rtc_zego_bridge.so": "file:./src/main/cpp/rtc_bridge/types/libhj_rtc_zego_bridge"
   },
   "devDependencies": {
     "@shengwang/rtc-full": "4.6.70-rc.1",
-    "@tencentcloud/liteavsdk_professional": "13.5.9128"
+    "@tencentcloud/liteavsdk_professional": "13.5.9128",
+    "@zego/zego-express-engine": "3.25.2"
   }
 }

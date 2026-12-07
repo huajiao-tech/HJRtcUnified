@@ -1,10 +1,10 @@
 import { RtcProviderAdapter, RtcProviderEvents } from '../provider/RtcProviderAdapter'
 import { RtcProviderFactory } from '../provider/RtcProviderFactory'
 import {
-  RTC_AGORA, RTC_TRTC, TRTC_LIVE, TRTC_VOICE_CHAT_ROOM,
+  RTC_AGORA, RTC_TRTC, RTC_ZEGO, TRTC_LIVE, TRTC_VOICE_CHAT_ROOM,
   RtcAudioLevelSample,
   RtcCapability, RtcConnectionState, RtcError, RtcErrorCode, RtcEvent, RtcEventCallbackListener, RtcEventListener, RtcJoinRequest,
-  RtcResult, RtcSessionOptions, RtcSubmitResult, RtcSubscription, RtcRole, RtcSessionState
+  RtcResult, RtcSessionOptions, RtcSubmitResult, RtcSubscription, RtcRole, RtcSessionState, RtcRemoteStream
 } from './RtcTypes'
 
 function failure(code: RtcErrorCode, retryable: boolean = false): RtcError {
@@ -28,15 +28,22 @@ function relinquish(session: RtcSession): void {
 class RtcSubscriptionHandle implements RtcSubscription {
   private stop: () => void
   private disposed: boolean = false
+  private disposing: boolean = false
 
   constructor(stop: () => void) {
     this.stop = stop
   }
 
   dispose(): void {
-    if (this.disposed) return
-    this.disposed = true
-    this.stop()
+    if (this.disposed || this.disposing) return
+    this.disposing = true
+    try {
+      this.stop()
+      this.disposed = true
+    } finally {
+      // SDK 同步回调再次取消时不重入；抛错后仍允许调用方重试。
+      this.disposing = false
+    }
   }
 }
 
@@ -116,6 +123,7 @@ export class RtcSession {
   private preparedUserId: string = ''
   private spectrumStop?: () => void
   private audioLevelStops: Array<() => void> = []
+  private nextAudioLevelSubscription: number = 0
   private cleanupPending?: Promise<void>
   // releaseRequested 表示永久退出意图，不等于销毁已完成；清理中/失败时仍需保留资源引用。
   private releaseRequested: boolean = false
@@ -195,6 +203,11 @@ export class RtcSession {
         (request.credential.scene !== TRTC_LIVE && request.credential.scene !== TRTC_VOICE_CHAT_ROOM) ||
         (request.credential.privateMapKey !== undefined &&
           typeof request.credential.privateMapKey !== 'string')) return failure('invalid-request')
+    } else if (request.provider === RTC_ZEGO) {
+      if (!Number.isInteger(request.credential.appId) || typeof request.credential.token !== 'string' ||
+        (request.publishStreamId !== undefined && typeof request.publishStreamId !== 'string')) {
+        return failure('invalid-request')
+      }
     }
     return undefined
   }
@@ -437,7 +450,8 @@ export class RtcSession {
     try {
       this.spectrumStop?.()
       this.spectrumStop = undefined
-      this.audioLevelStops.forEach((stop: () => void): void => stop())
+      // 取消操作会移除自身，遍历快照避免跳过相邻订阅。
+      this.audioLevelStops.slice().forEach((stop: () => void): void => stop())
       this.audioLevelStops = []
       await this.options.videoInputHost?.prepareForSurfaceDetach?.()
       await this.adapter?.release()
@@ -512,13 +526,36 @@ export class RtcSession {
     catch (_error) { return { ok: false, error: failure('operation-failed') } }
   }
 
+  /**
+   * ZEGO 主流映射在 prepare 后即可设置，让宿主在入房自动收流前落实业务订阅身份。
+   * 参数是完整快照：undefined 恢复同房间发现，[] 停止所有主流；业务跨房间流也由此提供。
+   * 这是可选适配器能力，原有厂商无需实现此方法，调用时返回 unsupported-capability。
+   */
+  public setRemoteStreams(streams?: RtcRemoteStream[]): RtcResult {
+    const adapter = this.adapter
+    if (this.releaseRequested || !adapter ||
+      (this.state !== 'ready' && this.state !== 'joining' && this.state !== 'joined')) {
+      return { ok: false, error: failure('busy') }
+    }
+    if (!adapter.setRemoteStreams) return { ok: false, error: failure('unsupported-capability') }
+    if (streams !== undefined && (!Array.isArray(streams) || streams.length > 20 ||
+      streams.some((stream: RtcRemoteStream): boolean => !stream ||
+        typeof stream.userId !== 'string' || typeof stream.streamId !== 'string'))) {
+      return { ok: false, error: failure('invalid-request') }
+    }
+    try { return adapter.setRemoteStreams(streams) }
+    catch (_error) { return { ok: false, error: failure('operation-failed') } }
+  }
+
   /** 音量采样属于当前会话；退出或切换厂商后不会把旧引擎回调交给新房间。 */
   public subscribeAudioLevels(callback: (sample: RtcAudioLevelSample) => void): RtcSubscription | undefined {
     if (this.releaseRequested || !this.adapter ||
       (this.state !== 'ready' && this.state !== 'joining' && this.state !== 'joined')) return undefined
     const generation = this.generation
     let active = true
-    const stop = this.adapter.subscribeAudioLevels(this.id, (sample: RtcAudioLevelSample): void => {
+    // 适配器按 owner 保存订阅；同一会话的多个观察者需要独立标识，避免互相覆盖。
+    const owner = `${this.id}:audio-level-${++this.nextAudioLevelSubscription}`
+    const stop = this.adapter.subscribeAudioLevels(owner, (sample: RtcAudioLevelSample): void => {
       if (!active || generation !== this.generation || this.state !== 'joined' ||
         sample.channelId !== this.channelId) return
       try { callback(sample) } catch (_error) {}
@@ -526,7 +563,10 @@ export class RtcSession {
     const stopCurrent = (): void => {
       if (!active) return
       active = false
-      stop()
+      try { stop() } catch (error) {
+        active = true
+        throw error instanceof Error ? error : new Error(String(error))
+      }
       const index = this.audioLevelStops.indexOf(stopCurrent)
       if (index >= 0) this.audioLevelStops.splice(index, 1)
     }
@@ -549,9 +589,12 @@ export class RtcSession {
     const stop = this.adapter.subscribeSpectrum(this.id, userId, guardedCallback)
     let stopped = false
     const stopCurrent = (): void => {
-      active = false
       if (stopped) return
-      stop()
+      active = false
+      try { stop() } catch (error) {
+        active = true
+        throw error instanceof Error ? error : new Error(String(error))
+      }
       stopped = true
     }
     this.spectrumStop = stopCurrent
@@ -562,6 +605,7 @@ export class RtcSession {
     })
   }
 
+  /** 与当前厂商频谱回调的 timestamp 使用相同的时间基准和单位。 */
   public spectrumNow(): number { return this.adapter?.spectrumNow() ?? 0 }
 
   private renderResult(ok: boolean): RtcResult {

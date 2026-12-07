@@ -49,20 +49,23 @@ test('HAR root exports the unified API without legacy provider or layout compone
 test('identical HAR declares only internal native packages as production dependencies', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(moduleRoot, 'oh-package.json5'), 'utf8'));
   assert.deepEqual(Object.keys(manifest.dependencies).sort(),
-    ['libhj_rtc_camera_input.so', 'librawdataprocessing.so', 'librtc_video_bridge.so'].sort());
+    ['libhj_rtc_camera_input.so', 'libhj_rtc_zego_bridge.so', 'librawdataprocessing.so', 'librtc_video_bridge.so'].sort());
   assert.deepEqual(Object.keys(manifest.devDependencies).sort(),
-    ['@shengwang/rtc-full', '@tencentcloud/liteavsdk_professional'].sort());
+    ['@shengwang/rtc-full', '@tencentcloud/liteavsdk_professional', '@zego/zego-express-engine'].sort());
   assert.equal(manifest.devDependencies['@shengwang/rtc-full'], '4.6.70-rc.1');
   assert.equal(manifest.devDependencies['@tencentcloud/liteavsdk_professional'],
     '13.5.9128');
+  assert.equal(manifest.devDependencies['@zego/zego-express-engine'], '3.25.2');
   const factory = fs.readFileSync(path.join(moduleRoot, 'src/main/ets/provider/RtcProviderFactory.ets'), 'utf8');
-  assert.doesNotMatch(factory, /^import\s+.*(?:AgoraRtcAdapter|TrtcRtcAdapter)/m);
+  assert.doesNotMatch(factory, /^import\s+.*(?:AgoraRtcAdapter|TrtcRtcAdapter|ZegoRtcAdapter)/m);
   assert.match(factory, /await import\('\.\/agora\/AgoraRtcAdapter'\)/);
   assert.match(factory, /await import\('\.\/trtc\/TrtcRtcAdapter'\)/);
+  assert.match(factory, /await import\('\.\/zego\/ZegoRtcAdapter'\)/);
   const cmake = fs.readFileSync(path.join(moduleRoot, 'src/main/cpp/rtc_bridge/CMakeLists.txt'), 'utf8');
   assert.match(cmake, /add_library\(rawdataprocessing SHARED/);
   assert.match(cmake, /add_library\(rtc_video_bridge SHARED/);
   assert.match(cmake, /add_library\(hj_rtc_camera_input SHARED/);
+  assert.match(cmake, /add_library\(hj_rtc_zego_bridge SHARED/);
   assert.doesNotMatch(cmake, /target_link_libraries\(rawdataprocessing[^)]*agora_rtc_sdk/s);
   assert.doesNotMatch(cmake, /aux_source_directory/);
 });

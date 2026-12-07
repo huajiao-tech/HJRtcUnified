@@ -1,6 +1,7 @@
 // 厂商协议值保持不变；宿主可用可读的名称构造请求。
 export const RTC_AGORA: 'a' = 'a'
 export const RTC_TRTC: 't' = 't'
+export const RTC_ZEGO: 'z' = 'z'
 
 // RTC 收发角色，不代表房主、管理员等业务权限；上下麦权限由宿主判断。
 export type RtcRole = 'audience' | 'broadcaster'
@@ -11,7 +12,11 @@ export type RtcSessionState = 'idle' | 'preparing' | 'ready' | 'joining' | 'join
 export type RtcConnectionState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'failed' | 'unknown'
 export type RtcCapability = 'audio' | 'video-send' | 'local-video' | 'remote-video' |
   'remote-audio-mute' | 'remote-audio-subscription' | 'audio-levels' |
-  'data-message' | 'spectrum' | 'pcm-frames'
+  'data-message' | 'spectrum' | 'pcm-frames' | 'remote-stream-mapping'
+
+// 业务主流映射（例如服务端下发的 sn）：userId 用于统一 API，streamId 用于 ZEGO 拉流。
+// 二者分别保存，HAR 不从用户 ID 推导流名，也不解析业务流名规则。
+export interface RtcRemoteStream { userId: string; streamId: string }
 
 // 音量范围统一为 0..100；采样只属于当前会话和频道，不携带宿主房间业务身份。
 export interface RtcAudioLevel { userId: string; level: number }
@@ -37,7 +42,7 @@ export interface RtcResult {
 }
 
 export interface RtcSubmitResult {
-  // 仅表示入房请求已被接受；真正入房成功以 joined 事件为准。
+  // 仅表示入房请求已被接受；入房成功以 joined 事件为准。
   submitted: boolean
   sessionId?: string
   error?: RtcError
@@ -81,7 +86,7 @@ export interface RtcLegacyAudioSink {
 }
 
 export interface RtcAudioFrameSink {
-  // 可选 PCM 消费接口；Agora 与 TRTC 均请求 16000 Hz、单声道，实际格式随每帧参数传入。
+  // 可选 PCM 消费接口；三家均请求 16000 Hz、单声道，实际格式随每帧参数传入。
   // 初始化时判断是否需要 PCM；返回 false 时不向 SDK 注册回调。会话中改变此值需重新入房。
   shouldCapture?(): boolean
   onStart?(): void
@@ -96,7 +101,7 @@ export interface RtcSessionOptions {
   videoInputHost?: RtcVideoInputHost
   // 只镜像本地预览，不改变送给远端的帧；默认 false，已有采集宿主保持原显示方式。
   localPreviewMirrored?: boolean
-  // 观众入房后再上视频麦时，入房请求尚无 videoProfile；由宿主提供采集尺寸。
+  // 用于观众入房后开启本地视频时的默认采集尺寸和编码参数。
   defaultVideoProfile?: RtcVideoProfile
   audioFrameSink?: RtcAudioFrameSink
 }
@@ -105,12 +110,12 @@ export interface RtcAgoraCredential {
   provider: 'a'
   appId: string
   // 安全模式由宿主服务端签发，须匹配频道和 UID；仅允许 App ID 加入的调试项目可传空字符串。
-  // 不要把正式 Token 写入日志或提交到源码仓库。
+  // 生产 Token 属于敏感凭据，不应写入日志或提交至源码仓库。
   token: string
 }
 
 // TRTC 使用字符串房间号 strRoomId；channelId 即服务端签名所对应的字符串房间号。
-// scene 必须与同房间所有客户端一致，由业务服务端确定，HAR 不猜测。
+// scene 由业务服务端确定，须与同房间客户端保持一致。
 export const TRTC_LIVE: 'live' = 'live'
 export const TRTC_VOICE_CHAT_ROOM: 'voice-chat-room' = 'voice-chat-room'
 export interface RtcTrtcCredential {
@@ -121,12 +126,19 @@ export interface RtcTrtcCredential {
   privateMapKey?: string
 }
 
-export type RtcCredential = RtcAgoraCredential | RtcTrtcCredential
+export interface RtcZegoCredential {
+  provider: 'z'
+  appId: number
+  // 由业务服务端签发，须匹配本次 AppID、用户身份及所需权限；创建引擎时不使用 AppSign。
+  token: string
+}
+
+export type RtcCredential = RtcAgoraCredential | RtcTrtcCredential | RtcZegoCredential
 
 interface RtcJoinRequestBase {
   // 厂商侧频道标识，不一定等于宿主展示的房间号。
   channelId: string
-  // 公共接口用字符串表达；Agora 要求数值 UID，TRTC 直接使用字符串 UID。
+  // 公共接口用字符串表达；Agora 要求数值 UID，TRTC 和 ZEGO 使用字符串 UID。
   userId: string
   role: RtcRole
   mediaMode: RtcMediaMode
@@ -150,7 +162,15 @@ export interface RtcTrtcJoinRequest extends RtcJoinRequestBase {
   credential: RtcTrtcCredential
 }
 
-export type RtcJoinRequest = RtcAgoraJoinRequest | RtcTrtcJoinRequest
+export interface RtcZegoJoinRequest extends RtcJoinRequestBase {
+  provider: 'z'
+  credential: RtcZegoCredential
+  // 主播必填，使用服务端分配的主流 ID；观众若稍后切主播，也须在 prepare 前提供。
+  // prepare 后该值绑定当前引擎准备结果，不能通过更换请求对象临时切换发布身份。
+  publishStreamId?: string
+}
+
+export type RtcJoinRequest = RtcAgoraJoinRequest | RtcTrtcJoinRequest | RtcZegoJoinRequest
 
 export interface RtcEvent {
   type: 'joined' | 'join-failed' | 'left' | 'remote-user-joined' | 'remote-user-left' |
